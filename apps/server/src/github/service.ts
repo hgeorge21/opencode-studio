@@ -92,6 +92,9 @@ export interface GitHubItemDetails {
 export class GitHubService {
   private cachedGhCliToken: string | null = null;
   private cachedUserLogin: string | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private initialPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncInFlight = false;
   private readonly config: StudioConfig;
   private readonly repo: StudioRepository;
   private readonly vault: SecretVault;
@@ -220,7 +223,7 @@ export class GitHubService {
       const labels = Array.isArray(issue.labels)
         ? (issue.labels as Array<{ name?: string }>).map((l) => l.name || '').filter(Boolean)
         : [];
-      return {
+      const details: GitHubItemDetails = {
         repo: ref.repo,
         kind: 'issue',
         number: ref.number,
@@ -235,6 +238,8 @@ export class GitHubService {
         author: String((issue.user as { login?: string } | undefined)?.login ?? 'unknown'),
         reviewComments: [],
       };
+      this.syncPersistedLinks(details);
+      return details;
     }
 
     // Pull Request + CI checks + reviews + review comments
@@ -300,9 +305,17 @@ export class GitHubService {
       ? (pr.labels as Array<{ name?: string }>).map((l) => l.name || '').filter(Boolean)
       : [];
 
-    const state = pr.merged ? 'merged' : pr.draft ? 'draft' : String(pr.state ?? 'open');
+    const rawState = String(pr.state ?? 'open').toLowerCase();
+    const state =
+      pr.merged || pr.merged_at
+        ? 'merged'
+        : rawState === 'closed'
+          ? 'closed'
+          : pr.draft
+            ? 'draft'
+            : rawState;
 
-    return {
+    const details: GitHubItemDetails = {
       repo: ref.repo,
       kind: 'pr',
       number: ref.number,
@@ -319,6 +332,80 @@ export class GitHubService {
       baseBranch: base.ref,
       reviewComments,
     };
+    this.syncPersistedLinks(details);
+    return details;
+  }
+
+  private syncPersistedLinks(details: GitHubItemDetails): void {
+    const changed = this.repo.syncSessionLinksByRef({
+      repo: details.repo,
+      kind: details.kind,
+      number: details.number,
+      url: details.url,
+      title: details.title,
+      state: details.state,
+      ciStatus: details.ciStatus,
+      reviewState: details.reviewState,
+      unresolvedThreads: details.unresolvedThreads,
+      labels: details.labels,
+    });
+    for (const updated of changed) {
+      this.events.publish('link.updated', updated);
+    }
+  }
+
+  startLinkPolling(intervalMs = 45_000): void {
+    this.shutdown();
+    this.initialPollTimer = setTimeout(() => {
+      void this.refreshOpenLinks().catch(() => {});
+    }, 5_000);
+    this.pollTimer = setInterval(() => {
+      void this.refreshOpenLinks().catch(() => {});
+    }, intervalMs);
+  }
+
+  shutdown(): void {
+    if (this.initialPollTimer) {
+      clearTimeout(this.initialPollTimer);
+      this.initialPollTimer = null;
+    }
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  async refreshOpenLinks(): Promise<number> {
+    if (this.syncInFlight) return 0;
+    const token = await this.getToken();
+    if (!token) return 0;
+
+    this.syncInFlight = true;
+    try {
+      const allLinks = this.repo.listAllSessionLinks();
+      const uniqueOpen = new Map<string, ParsedGitHubRef>();
+      for (const link of allLinks) {
+        if (link.provider !== 'github') continue;
+        if (link.state !== 'open' && link.state !== 'draft') continue;
+        const key = `${link.repo.toLowerCase()}#${link.kind}#${link.number}`;
+        if (!uniqueOpen.has(key)) {
+          uniqueOpen.set(key, { repo: link.repo, kind: link.kind, number: link.number });
+        }
+      }
+
+      let checked = 0;
+      for (const ref of uniqueOpen.values()) {
+        try {
+          await this.fetchItemDetails(ref);
+          checked += 1;
+        } catch {
+          // Ignore individual link sync errors
+        }
+      }
+      return checked;
+    } finally {
+      this.syncInFlight = false;
+    }
   }
 
   async linkToSession(

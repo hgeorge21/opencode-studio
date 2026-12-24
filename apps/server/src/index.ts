@@ -8,6 +8,7 @@ const config = loadConfig();
 const { app, services } = createStudioApp(config);
 
 services.automations.start();
+services.github.startLinkPolling();
 void services.opencodeManager.startLocal().catch(() => {});
 
 const server = serve(

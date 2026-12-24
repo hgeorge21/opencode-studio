@@ -1,4 +1,13 @@
-import { CheckCircle2, CircleDot, Clock, GitMerge, GitPullRequest, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  CircleDot,
+  Clock,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  XCircle,
+} from 'lucide-react';
 import type { SessionLink } from '@opencode-studio/shared';
 
 interface PrIssueBadgesProps {
@@ -14,7 +23,7 @@ export function PrIssueBadges({ links, compact = false, onSelectLink }: PrIssueB
         const isPr = link.kind === 'pr';
         const stateColor =
           link.state === 'merged'
-            ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+            ? 'bg-purple-500/25 text-purple-200 border-purple-500/50'
             : link.state === 'closed'
               ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
               : link.state === 'draft'
@@ -36,6 +45,10 @@ export function PrIssueBadges({ links, compact = false, onSelectLink }: PrIssueB
             {isPr ? (
               link.state === 'merged' ? (
                 <GitMerge className="h-3 w-3" />
+              ) : link.state === 'closed' ? (
+                <GitPullRequestClosed className="h-3 w-3" />
+              ) : link.state === 'draft' ? (
+                <GitPullRequestDraft className="h-3 w-3" />
               ) : (
                 <GitPullRequest className="h-3 w-3" />
               )
