@@ -1,0 +1,29 @@
+{
+  "name": "@opencode-studio/server",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "dev:node": "node --experimental-strip-types --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "@opencode-studio/shared": "*",
+    "croner": "^9.0.0",
+    "hono": "^4.7.7",
+    "web-push": "^3.6.7",
+    "ws": "^8.18.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/web-push": "^3.6.4",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

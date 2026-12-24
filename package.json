@@ -1,0 +1,23 @@
+{
+  "name": "opencode-studio",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "description": "Web-GUI and iPhone PWA for OpenCode with Google AI Ultra, nested color-coded folders, desktop split panels, GitHub PR/Issue linking, Antigravity-style SSH hosts, automations, and plugin management.",
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:server": "bun --watch apps/server/src/index.ts",
+    "dev:server:node": "node --experimental-strip-types --watch apps/server/src/index.ts",
+    "dev:web": "npm --workspace @opencode-studio/web run dev",
+    "build": "npm --workspace @opencode-studio/shared run build && npm --workspace @opencode-studio/web run build && npm --workspace @opencode-studio/server run build",
+    "typecheck": "npm --workspace @opencode-studio/shared run typecheck && npm --workspace @opencode-studio/server run typecheck && npm --workspace @opencode-studio/web run typecheck",
+    "test": "npm --workspace @opencode-studio/server run test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

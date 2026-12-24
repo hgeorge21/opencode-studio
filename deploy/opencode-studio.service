@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenCode Studio Control Plane (Bun + Web/PWA)
+After=network-online.target opencode-serve.service
+Wants=opencode-serve.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/opencode-studio
+EnvironmentFile=-%h/.config/opencode-studio/env
+ExecStart=%h/.bun/bin/bun run apps/server/src/index.ts
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

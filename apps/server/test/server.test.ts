@@ -1,0 +1,475 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createStudioApp } from '../src/app.ts';
+import { renderPromptTemplate } from '../src/automations/engine.ts';
+import type { StudioConfig } from '../src/config.ts';
+import { parseGitHubUrl, parseGitRemoteToRepo } from '../src/github/service.ts';
+import { parseJsonc } from '../src/plugins/manager.ts';
+import { parseSshConfigText } from '../src/ssh/config-parser.ts';
+
+function makeTempConfig(overrides?: Partial<StudioConfig>): { config: StudioConfig; dir: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-studio-test-'));
+  const sshSocketDir = path.join(dir, 'ssh');
+  fs.mkdirSync(sshSocketDir, { recursive: true });
+  return {
+    dir,
+    config: {
+      port: 0,
+      host: '127.0.0.1',
+      dataDir: dir,
+      dbPath: path.join(dir, 'studio.db'),
+      sshSocketDir,
+      localOpencodeUrl: 'http://127.0.0.1:49999',
+      localOpencodePassword: '',
+      requireTailscaleAuth: false,
+      allowedTailscaleUsers: [],
+      githubToken: '',
+      vapidSubject: 'mailto:test@example.com',
+      secretKeyFile: path.join(dir, '.key'),
+      webDistDir: path.join(dir, 'nonexistent-dist'),
+      ...overrides,
+    },
+  };
+}
+
+describe('opencode-studio server core', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+  });
+
+  it('creates nested color-coded folders and rejects cycles', async () => {
+    const { config, dir } = makeTempConfig();
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const r1 = await app.request('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Research', color: '#a855f7' }),
+    });
+    expect(r1.status).toBe(201);
+    const parent = ((await r1.json()) as { folder: { id: string } }).folder;
+
+    const r2 = await app.request('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Frontend', parentId: parent.id, color: '#10b981' }),
+    });
+    expect(r2.status).toBe(201);
+    const child = ((await r2.json()) as { folder: { id: string; parentId: string } }).folder;
+    expect(child.parentId).toBe(parent.id);
+
+    // Attempting to reparent parent under child must fail with 400
+    const cycleRes = await app.request(`/api/folders/${parent.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentId: child.id }),
+    });
+    expect(cycleRes.status).toBe(400);
+  });
+
+  it('creates sessions, moves them between folders, and links GitHub PRs/Issues', async () => {
+    const { config, dir } = makeTempConfig();
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const folderRes = await app.request('/api/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'PR Reviews', color: '#3b82f6' }),
+    });
+    const folderId = ((await folderRes.json()) as { folder: { id: string } }).folder.id;
+
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Fix login flow', folderId }),
+    });
+    expect(sesRes.status).toBe(201);
+    const session = ((await sesRes.json()) as { session: { id: string; folderId: string } }).session;
+    expect(session.folderId).toBe(folderId);
+
+    const linkRes = await app.request(`/api/sessions/${session.id}/links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://github.com/acme/demo-app/pull/42' }),
+    });
+    expect(linkRes.status).toBe(201);
+    const link = ((await linkRes.json()) as { link: { kind: string; number: number; repo: string } }).link;
+    expect(link).toMatchObject({ kind: 'pr', repo: 'acme/demo-app', number: 42 });
+  });
+
+  it('enforces Tailscale identity headers when REQUIRE_TAILSCALE_AUTH is true', async () => {
+    const { config, dir } = makeTempConfig({
+      requireTailscaleAuth: true,
+      allowedTailscaleUsers: ['alice@example.com'],
+    });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const unauth = await app.request('/api/folders');
+    expect(unauth.status).toBe(401);
+
+    const forbidden = await app.request('/api/folders', {
+      headers: { 'Tailscale-User-Login': 'bob@example.com' },
+    });
+    expect(forbidden.status).toBe(403);
+
+    const allowed = await app.request('/api/folders', {
+      headers: { 'Tailscale-User-Login': 'alice@example.com' },
+    });
+    expect(allowed.status).toBe(200);
+  });
+
+  it('parses ~/.ssh/config, GitHub URLs, JSONC, and prompt templates accurately', () => {
+    const ssh = parseSshConfigText(`
+      Host *
+        ServerAliveInterval 60
+
+      Host gpu-box
+        HostName 100.64.0.12
+        User devuser
+        Port 2222
+        IdentityFile ~/.ssh/id_ed25519
+        ProxyJump bastion
+    `);
+    expect(ssh).toHaveLength(1);
+    expect(ssh[0]).toMatchObject({
+      sshAlias: 'gpu-box',
+      hostname: '100.64.0.12',
+      username: 'devuser',
+      port: 2222,
+      proxyJump: 'bastion',
+    });
+
+    expect(parseGitHubUrl('https://github.com/org/repo/issues/109')).toEqual({
+      repo: 'org/repo',
+      kind: 'issue',
+      number: 109,
+    });
+    expect(parseGitRemoteToRepo('git@github.com:org/repo.git')).toBe('org/repo');
+
+    const parsedJsonc = parseJsonc(`{
+      // comment
+      "plugin": ["@opencode/sample",],
+    }`);
+    expect(parsedJsonc).toEqual({ plugin: ['@opencode/sample'] });
+
+    expect(renderPromptTemplate('Check {{repo}} on {{date}}', { repo: 'demo-app', date: '2026-12-23' })).toBe(
+      'Check demo-app on 2026-12-23'
+    );
+  });
+
+  it('auto-promotes offline sessions once OpenCode server becomes reachable', async () => {
+    const http = await import('node:http');
+    let createdCount = 0;
+    const mockOpenCode = http.createServer((req, res) => {
+      if (req.url === '/global/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ healthy: true, version: '1.2.3' }));
+        return;
+      }
+      if (req.url === '/session' && req.method === 'POST') {
+        createdCount += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_live_999', title: 'Recovered' }));
+        return;
+      }
+      if (req.url === '/session/ses_live_999/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([]));
+        return;
+      }
+      if (req.url === '/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([]));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockOpenCode.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockOpenCode.address() as { port: number };
+
+    const { config, dir } = makeTempConfig({
+      localOpencodeUrl: `http://127.0.0.1:${addr.port}`,
+    });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockOpenCode.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    // Create a session before registering the local OpenCode client -> stored as offline_*
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Created Offline' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string; opencodeSessionId: string } })
+      .session;
+    expect(session.opencodeSessionId.startsWith('offline_')).toBe(true);
+
+    // Now start local OpenCode connection and fetch messages -> should auto-promote!
+    await services.opencodeManager.startLocal();
+    const msgRes = await app.request(`/api/sessions/${session.id}/messages`);
+    const msgBody = (await msgRes.json()) as { offline: boolean; messages: unknown[] };
+    expect(msgBody.offline).toBe(false);
+    expect(createdCount).toBe(1);
+    expect(services.repo.getSession(session.id)?.opencodeSessionId).toBe('ses_live_999');
+  });
+
+  it('auto-detects OpenCode v2 (/api prefix) when root paths return HTML SPA', async () => {
+    const http = await import('node:http');
+    const mockV2 = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7', hostname: 'dev-server' }));
+        return;
+      }
+      if (req.url === '/api/provider') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            location: { directory: '/home/devuser' },
+            data: [
+              {
+                id: 'opencode',
+                name: 'OpenCode',
+                activation: 'enabled',
+              },
+              {
+                id: 'google-ai-plan',
+                name: 'Google AI Ultra plan',
+                activation: 'auto',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_v2_42', title: 'v2 Session' }));
+        return;
+      }
+      if (req.url === '/api/session/ses_v2_42/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'msg_idle_1',
+                time: { created: 1798076764090 },
+                type: 'idle',
+                outcome: 'succeeded',
+              },
+              {
+                id: 'msg_asst_1',
+                time: { created: 1798076762938 },
+                type: 'assistant',
+                model: { id: 'gemini-helium', providerID: 'google-ai-plan' },
+                content: [
+                  { type: 'reasoning', text: '' },
+                  { type: 'text', text: 'Hey there! What are you working on today?' },
+                ],
+              },
+              {
+                id: 'msg_user_1',
+                time: { created: 1798076761000 },
+                type: 'user',
+                content: [{ type: 'text', text: 'hi' }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/session/ses_v2_42/prompt' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (chunk) => {
+          raw += chunk.toString();
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(raw) as { text?: string };
+          if (typeof parsed.text !== 'string') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ _tag: 'InvalidRequestError', message: 'Missing key at ["text"]' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      // Mimic Rune WASM SPA HTML fallback on unknown/root paths
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<!doctype html><html><body>OpenCode Web</body></html>');
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+
+    const { config, dir } = makeTempConfig({
+      localOpencodeUrl: `http://127.0.0.1:${addr.port}`,
+    });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const localHost = services.repo.getHost('local');
+    expect(localHost?.status).toBe('connected');
+    expect(localHost?.opencodeVersion).toBe('2.6.7');
+
+    const provRes = await app.request('/api/hosts/local/providers');
+    const provBody = (await provRes.json()) as {
+      providers: Array<{ id: string; connected: boolean; models: Array<{ id: string }> }>;
+    };
+    expect(provBody.providers[0]).toMatchObject({
+      id: 'google-ai-plan',
+      connected: true,
+    });
+    expect(provBody.providers[0]?.models.length).toBeGreaterThan(0);
+
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Test v2' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string; opencodeSessionId: string } })
+      .session;
+    expect(session.opencodeSessionId).toBe('ses_v2_42');
+
+    const promptRes = await app.request(`/api/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'hello v2' }),
+    });
+    expect(promptRes.status).toBe(200);
+
+    // Corrupt a session's remote ID to 'undefined' and confirm auto-recovery + v2 message parsing
+    services.repo.replaceOpencodeSessionId(session.id, 'undefined');
+    const recoveredMsg = await app.request(`/api/sessions/${session.id}/messages`);
+    const recoveredBody = (await recoveredMsg.json()) as {
+      offline: boolean;
+      messages: Array<{ role: string; model?: string; parts: Array<{ text?: string }> }>;
+    };
+    expect(recoveredBody.offline).toBe(false);
+    expect(services.repo.getSession(session.id)?.opencodeSessionId).toBe('ses_v2_42');
+    // Should exclude 'idle' marker and sort user before assistant chronologically
+    expect(recoveredBody.messages).toHaveLength(2);
+    expect(recoveredBody.messages[0]?.role).toBe('user');
+    expect(recoveredBody.messages[1]?.role).toBe('assistant');
+    expect(recoveredBody.messages[1]?.model).toBe('google-ai-plan/gemini-helium');
+    expect(recoveredBody.messages[1]?.parts[0]?.text).toBe('Hey there! What are you working on today?');
+  });
+
+  it('auto-summarizes session title from the first prompt and cleans up temp session', async () => {
+    const http = await import('node:http');
+    let deletedTemp = false;
+    const mockV2 = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c.toString()));
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { title?: string };
+          const id = parsed.title === '__studio_title_summary__' ? 'ses_temp_sum' : 'ses_main_1';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id, title: parsed.title || 'New Session' }));
+        });
+        return;
+      }
+      if (req.url === '/api/session/ses_temp_sum/prompt' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === '/api/session/ses_temp_sum/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'msg_sum_1',
+                time: { created: Date.now() },
+                type: 'assistant',
+                content: [{ type: 'text', text: '"Configure Tailscale HTTPS Proxy."' }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/session/ses_temp_sum' && req.method === 'DELETE') {
+        deletedTemp = true;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'New Session' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    await services.opencodeManager.autoSummarizeTitle(
+      session.id,
+      'Help me set up Tailscale Serve HTTPS proxy on my Linux server'
+    );
+
+    expect(deletedTemp).toBe(true);
+    expect(services.repo.getSession(session.id)?.title).toBe('Configure Tailscale HTTPS Proxy');
+  });
+});

@@ -1,0 +1,585 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  ChevronLeft,
+  FileDiff,
+  FolderInput,
+  Link2,
+  MoreHorizontal,
+  Pencil,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { MessagePart, SessionLink, SessionMessage } from '@opencode-studio/shared';
+import { MarkdownRenderer } from '../../components/MarkdownRenderer.tsx';
+import { api } from '../../lib/api.ts';
+import { useStudio } from '../../store/studio.tsx';
+import { MoveFolderSheet } from '../folders/MoveFolderSheet.tsx';
+import { LinkPickerModal } from '../github/LinkPickerModal.tsx';
+import { PrIssueBadges } from '../github/PrIssueBadges.tsx';
+import { PromptComposer } from './PromptComposer.tsx';
+import { ToolActivityGroup } from './ToolActivityGroup.tsx';
+
+interface SessionPaneProps {
+  sessionId: string;
+  isMobile?: boolean;
+  inDockTab?: boolean;
+  onBack?: () => void;
+  onOpenDiff?: (sessionId: string) => void;
+  onOpenTerminal?: (hostId: string, cwd?: string | null) => void;
+  onOpenPrInspector?: (sessionId: string, link: SessionLink) => void;
+}
+
+export function SessionPane({
+  sessionId,
+  isMobile = false,
+  inDockTab = false,
+  onBack,
+  onOpenDiff,
+  onOpenTerminal,
+  onOpenPrInspector,
+}: SessionPaneProps) {
+  const {
+    sessions,
+    hosts,
+    providersByHost,
+    lastEvent,
+    selectedSessionId,
+    setSelectedSessionId,
+    refreshFoldersAndSessions,
+    refreshProviders,
+  } = useStudio();
+
+  const session = sessions.find((s) => s.id === sessionId);
+  const host = hosts.find((h) => h.id === session?.hostId);
+
+  const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [offline, setOffline] = useState(false);
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const loadMessages = useCallback(async () => {
+    try {
+      const res = await api.getMessages(sessionId);
+      setMessages(res.messages);
+      setOffline(res.offline);
+      setOfflineError(res.error || null);
+    } catch (err) {
+      setOffline(true);
+      setOfflineError((err as Error).message);
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    void loadMessages();
+  }, [loadMessages, host?.status]);
+
+  useEffect(() => {
+    if (session?.hostId && !providersByHost[session.hostId]) {
+      void refreshProviders(session.hostId);
+    }
+  }, [session?.hostId, providersByHost, refreshProviders]);
+
+  // Refresh messages whenever SSE signals updates for this session
+  useEffect(() => {
+    if (!lastEvent) return;
+    if (lastEvent.type === 'session.message' || lastEvent.type === 'session.approval') {
+      const payload = lastEvent.payload as { sessionMetaId?: string } | undefined;
+      if (payload?.sessionMetaId === sessionId) {
+        void loadMessages();
+      }
+    }
+  }, [lastEvent, sessionId, loadMessages]);
+
+  // Safety-net polling while session is running so replies always appear promptly
+  useEffect(() => {
+    if (session?.status !== 'running') return;
+    const timer = setInterval(() => {
+      void loadMessages();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [session?.status, loadMessages]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  const mergedMessages = useMemo(() => {
+    const result: Array<SessionMessage & { visibleParts: MessagePart[] }> = [];
+    for (const msg of messages) {
+      const visibleParts = msg.parts.filter((p) => p.type !== 'reasoning');
+      if (visibleParts.length === 0) continue;
+
+      const prev = result[result.length - 1];
+      // Merge consecutive assistant tool-calling turns into one cohesive turn
+      if (msg.role === 'assistant' && prev && prev.role === 'assistant') {
+        prev.visibleParts = [...prev.visibleParts, ...visibleParts];
+        prev.createdAt = msg.createdAt;
+        if (msg.model) prev.model = msg.model;
+      } else {
+        result.push({ ...msg, visibleParts: [...visibleParts] });
+      }
+    }
+    return result;
+  }, [messages]);
+
+  const allModels = useMemo(() => {
+    const providers = providersByHost[session?.hostId || 'local'] || providersByHost.local || [];
+    return providers.flatMap((p) =>
+      p.models.map((m) => ({
+        ...m,
+        authMethod: p.authMethod,
+        providerName: p.name,
+      }))
+    );
+  }, [providersByHost, session?.hostId]);
+
+  if (!session) {
+    return (
+      <div className="flex h-full items-center justify-center text-xs text-slate-500">
+        Select or create an OpenCode session to get started.
+      </div>
+    );
+  }
+
+  const handleSend = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const text = prompt.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    setPrompt('');
+
+    // Optimistic local user message
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `local_${Date.now()}`,
+        sessionId: session.id,
+        role: 'user',
+        createdAt: new Date().toISOString(),
+        parts: [{ id: 'p0', type: 'text', text }],
+      },
+    ]);
+
+    try {
+      await api.sendPrompt(session.id, text, session.model || undefined);
+      setTimeout(() => void loadMessages(), 600);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handlePermission = async (permissionId: string, response: 'once' | 'always' | 'reject') => {
+    try {
+      await api.respondPermission(session.id, permissionId, response);
+      await Promise.all([loadMessages(), refreshFoldersAndSessions()]);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleRename = async () => {
+    const trimmed = draftTitle.trim();
+    setEditingTitle(false);
+    if (!trimmed || trimmed === session.title) return;
+    await api.updateSession(session.id, { title: trimmed });
+    await refreshFoldersAndSessions();
+  };
+
+  const isUltra = !session.model || session.model.includes('ultra') || session.model.includes('google-ai-plan') || session.providerTier === 'google_ai_ultra';
+
+  return (
+    <div className="flex h-full flex-col bg-[#0d111a] text-slate-100">
+      {/* Session Header — sleek single-bar on iPhone PWA, full toolbar on PC */}
+      {isMobile ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-[#101521] px-2 py-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-medium text-blue-400 active:bg-slate-800"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>Folders</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMoveOpen(true)}
+            className="flex min-w-0 flex-1 flex-col items-center text-center"
+          >
+            <span className="max-w-full truncate text-[13px] font-semibold text-slate-100">
+              {session.title}
+            </span>
+            <span className="flex items-center gap-1 text-[10px] text-slate-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-purple-400" />
+              {session.model ? session.model.split('/').pop() : 'Gemini Ultra'} ·{' '}
+              {(host?.name || session.hostId).replace(' (local)', '')}
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              title="Link PR / Issue"
+              onClick={() => setLinkModalOpen(true)}
+              className="rounded-lg p-1.5 text-slate-300 active:bg-slate-800"
+            >
+              <Link2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              title="Session Actions"
+              onClick={() => setMoveOpen(true)}
+              className="rounded-lg p-1.5 text-slate-300 active:bg-slate-800"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#101521] px-3 py-1.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          {!inDockTab &&
+            (editingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onBlur={() => void handleRename()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleRename();
+                  } else if (e.key === 'Escape') {
+                    setEditingTitle(false);
+                  }
+                }}
+                className="min-w-[140px] max-w-xs rounded-md border border-blue-500 bg-slate-900 px-2 py-0.5 text-xs font-semibold text-slate-100 outline-none"
+              />
+            ) : (
+              <button
+                type="button"
+                title="Click to rename session"
+                onClick={() => {
+                  setDraftTitle(session.title);
+                  setEditingTitle(true);
+                }}
+                className="group inline-flex min-w-0 items-center gap-1.5 text-left"
+              >
+                <h2 className="truncate text-sm font-semibold text-slate-100 group-hover:text-blue-300">
+                  {session.title}
+                </h2>
+                <Pencil className="h-3 w-3 shrink-0 text-slate-500 opacity-60 transition group-hover:opacity-100" />
+              </button>
+            ))}
+          <span
+            title={
+              isUltra
+                ? 'Google AI Ultra pooled 3P allowance (Unpaid Services Terms)'
+                : 'Gemini API Key / Custom Provider'
+            }
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+              isUltra
+                ? 'bg-purple-500/20 text-purple-300 ring-1 ring-purple-500/40'
+                : 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/35'
+            }`}
+          >
+            <Sparkles className="h-2.5 w-2.5" />
+            {isUltra ? 'Gemini Ultra' : 'API'}
+          </span>
+          <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            {host?.name || session.hostId}
+          </span>
+          {session.workspacePath && (
+            <span className="max-w-[200px] truncate font-mono text-[10px] text-slate-500">
+              {session.workspacePath}
+            </span>
+          )}
+          {session.links.length > 0 && (
+            <PrIssueBadges
+              links={session.links}
+              onSelectLink={(lnk) => onOpenPrInspector?.(session.id, lnk)}
+            />
+          )}
+        </div>
+
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            title="Link GitHub PR / Issue"
+            onClick={() => setLinkModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">PR/Issue</span>
+          </button>
+
+          <button
+            type="button"
+            title="Move to Folder"
+            onClick={() => setMoveOpen(true)}
+            className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+          >
+            <FolderInput className="h-3.5 w-3.5" />
+          </button>
+
+          {onOpenDiff && (
+            <button
+              type="button"
+              title="Open Diff Viewer"
+              onClick={() => onOpenDiff(session.id)}
+              className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+            >
+              <FileDiff className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {onOpenTerminal && (
+            <button
+              type="button"
+              title="Open Host Terminal"
+              onClick={() => onOpenTerminal(session.hostId, session.workspacePath)}
+              className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            title={session.archived ? 'Restore from Archive' : 'Archive Session'}
+            onClick={async () => {
+              await api.updateSession(session.id, { archived: !session.archived });
+              await refreshFoldersAndSessions();
+            }}
+            className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-amber-500/20 hover:text-amber-300"
+          >
+            {session.archived ? (
+              <ArchiveRestore className="h-3.5 w-3.5" />
+            ) : (
+              <Archive className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            title="Delete Session"
+            onClick={async () => {
+              if (!confirm(`Permanently delete session "${session.title}"?`)) return;
+              await api.deleteSession(session.id);
+              if (selectedSessionId === session.id) setSelectedSessionId(null);
+              await refreshFoldersAndSessions();
+            }}
+            className="rounded-lg border border-slate-700 p-1.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+      )}
+
+      {/* Offline Banner */}
+      {offline && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          <div className="min-w-0 flex-1">
+            OpenCode server on <strong>{host?.name || session.hostId}</strong> is not connected yet.
+            {offlineError && (
+              <div className="mt-0.5 font-mono text-[11px] text-amber-300/90">{offlineError}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await api.connectHost(session.hostId).catch(() => {});
+              await loadMessages();
+            }}
+            className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30"
+          >
+            Reconnect
+          </button>
+        </div>
+      )}
+
+      {/* Messages Timeline */}
+      <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+        <div className="mx-auto max-w-3xl space-y-5">
+        {messages.length === 0 ? (
+          <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-800/90 bg-slate-900/50 p-5 text-center">
+            <Sparkles className="mx-auto mb-2 h-6 w-6 text-purple-400" />
+            <h3 className="text-sm font-semibold text-slate-200">Ready on {host?.name || session.hostId}</h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-400">
+              Ask OpenCode to inspect your repo, link a GitHub PR/Issue above, or drag another session
+              onto this pane edge on PC to split your workspace.
+            </p>
+          </div>
+        ) : (
+          mergedMessages.map((msg) => {
+            // Group contiguous non-approval tool calls into a single collapsed ToolActivityGroup
+            const segments: Array<
+              | { kind: 'tools'; key: string; tools: MessagePart[] }
+              | { kind: 'part'; part: MessagePart }
+            > = [];
+
+            for (const part of msg.visibleParts) {
+              const needsApproval = Boolean(
+                part.type === 'tool' && part.toolState === 'approval_required' && part.permissionId
+              );
+              if (part.type === 'tool' && !needsApproval) {
+                const lastSeg = segments[segments.length - 1];
+                if (lastSeg && lastSeg.kind === 'tools') {
+                  lastSeg.tools.push(part);
+                } else {
+                  segments.push({ kind: 'tools', key: `grp_${part.id}`, tools: [part] });
+                }
+              } else {
+                segments.push({ kind: 'part', part });
+              }
+            }
+
+            return (
+            <div
+              key={msg.id}
+              className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+            >
+              <div
+                className={
+                  msg.role === 'user'
+                    ? 'max-w-[85%] space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100 sm:max-w-[75%]'
+                    : 'w-full space-y-2.5 py-1 text-slate-200'
+                }
+              >
+                {segments.map((seg) => {
+                  if (seg.kind === 'tools') {
+                    return <ToolActivityGroup key={seg.key} tools={seg.tools} />;
+                  }
+
+                  const part = seg.part;
+                  if (part.type === 'tool') {
+                    const needsApproval = Boolean(part.toolState === 'approval_required' && part.permissionId);
+                    return (
+                      <div
+                        key={part.id}
+                        className="rounded-xl border border-amber-500/60 bg-amber-500/10 px-3 py-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-mono text-amber-300">
+                            <ShieldAlert className="h-3.5 w-3.5" />
+                            <span>{part.toolName}</span>
+                          </div>
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase text-amber-200">
+                            Approval Needed
+                          </span>
+                        </div>
+                        {part.toolInput !== undefined && (
+                          <pre className="mt-2 max-h-40 overflow-auto rounded-lg bg-black/40 p-2 font-mono text-[11px] text-slate-300">
+                            {typeof part.toolInput === 'string'
+                              ? part.toolInput
+                              : JSON.stringify(part.toolInput, null, 2)}
+                          </pre>
+                        )}
+                        {needsApproval && part.permissionId && (
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handlePermission(part.permissionId!, 'once')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Approve Once
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePermission(part.permissionId!, 'always')}
+                              className="rounded-lg bg-blue-600/30 px-3 py-1.5 text-xs font-medium text-blue-200 ring-1 ring-blue-500/40 hover:bg-blue-600/40"
+                            >
+                              Always Allow
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePermission(part.permissionId!, 'reject')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600/25 px-3 py-1.5 text-xs font-medium text-rose-200 ring-1 ring-rose-500/40 hover:bg-rose-600/40"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Deny
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return msg.role === 'user' ? (
+                    <div
+                      key={part.id}
+                      className="whitespace-pre-wrap break-words"
+                    >
+                      {part.text}
+                    </div>
+                  ) : (
+                    <MarkdownRenderer key={part.id} content={part.text || ''} />
+                  );
+                })}
+              </div>
+              <span className="mt-1 px-1 text-[10px] text-slate-500">
+                {msg.role === 'user' ? 'You' : msg.model || 'OpenCode'} ·{' '}
+                {new Date(msg.createdAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </div>
+            );
+          })
+        )}
+        <div ref={endRef} />
+        </div>
+      </div>
+
+      {/* Floating Rounded Composer Pill */}
+      <PromptComposer
+        value={prompt}
+        onChange={setPrompt}
+        onSend={() => void handleSend()}
+        onAbort={() => void api.abortSession(session.id)}
+        onQuickAttach={() => setLinkModalOpen(true)}
+        models={allModels}
+        selectedModel={session.model || ''}
+        onSelectModel={async (modelId) => {
+          await api.updateSession(session.id, { model: modelId });
+          await refreshFoldersAndSessions();
+        }}
+        running={session.status === 'running'}
+        sending={sending}
+        isMobile={isMobile}
+        error={error}
+      />
+
+      <LinkPickerModal
+        open={linkModalOpen}
+        sessionId={session.id}
+        onClose={() => setLinkModalOpen(false)}
+      />
+      <MoveFolderSheet
+        session={moveOpen ? session : null}
+        onClose={() => setMoveOpen(false)}
+      />
+    </div>
+  );
+}
