@@ -90,6 +90,57 @@ gh auth login
 
 ---
 
+## Without Tailscale
+
+If you are on a corporate/private network where you don't need Tailscale, install with `--no-tailscale` (the installer also skips Tailscale automatically if `tailscale` isn't installed and sets `REQUIRE_TAILSCALE_AUTH=false`):
+
+```bash
+git clone https://github.com/hgeorge21/opencode-studio.git ~/opencode-studio
+bash ~/opencode-studio/deploy/install-linux.sh --no-tailscale
+```
+
+Then connect using whichever access pattern fits your network:
+
+### 1. SSH Port Forwarding (Easiest & Recommended)
+
+Keep `HOST=127.0.0.1` and `PORT=3737` on the Linux host so nothing is exposed to the network, and forward the port from your laptop:
+
+```bash
+ssh -L 3737:127.0.0.1:3737 <user>@<your-linux-host>
+```
+
+Open **`http://127.0.0.1:3737`** in your browser. API, SSE live updates, and `/ws/terminal` WebSockets all work over the tunnel. *(Desktop only; iOS Web Push requires HTTPS.)*
+
+### 2. Reverse Proxy with HTTPS & Auth (Nginx / Caddy / Traefik / SSO)
+
+Keep `HOST=127.0.0.1` and `PORT=3737` and place your HTTPS + authentication proxy in front of it. Make sure **WebSockets** (`/ws/terminal`) are upgraded and **buffering is disabled** for SSE (`/api/events`). Example Nginx location block:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3737;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_buffering off;       # required for SSE (/api/events)
+    proxy_read_timeout 3600s;  # keep SSE and WebSocket terminals open
+}
+```
+
+> If your proxy injects an authenticated user header (after stripping any client-sent header), you can map it to `Tailscale-User-Login` and keep `REQUIRE_TAILSCALE_AUTH=true` + `ALLOWED_TAILSCALE_USERS` for allowlist enforcement.
+
+### 3. Direct Private IP / Port Forward
+
+Only if firewall/security-group rules restrict port `3737` strictly to your own device: edit `~/.config/opencode-studio/env` to set `HOST=0.0.0.0` (or your private interface IP) and `REQUIRE_TAILSCALE_AUTH=false`, then restart:
+
+```bash
+systemctl --user restart opencode-studio
+```
+
+> **Security note:** With `REQUIRE_TAILSCALE_AUTH=false`, OpenCode Studio does not prompt for a login. Do not bind to `0.0.0.0` on a shared network without firewall restrictions or an authenticating reverse proxy in front.
+
+---
+
 ## Updating & Managing Services
 
 To update to the latest version on your Linux host:
