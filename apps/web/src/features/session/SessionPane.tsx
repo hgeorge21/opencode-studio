@@ -522,32 +522,7 @@ export function SessionPane({
               <div
                 className={
                   msg.role === 'user'
-                    ? 'flex max-w-[90%] items-end gap-1.5 sm:max-w-[80%]'
-                    : 'w-full'
-                }
-              >
-                {msg.role === 'user' && userFullText && (
-                  <button
-                    type="button"
-                    title={copiedMsgId === msg.id ? 'Copied' : 'Copy message'}
-                    onClick={() => {
-                      void navigator.clipboard.writeText(userFullText);
-                      setCopiedMsgId(msg.id);
-                      setTimeout(() => setCopiedMsgId((prev) => (prev === msg.id ? null : prev)), 1600);
-                    }}
-                    className="mb-1 shrink-0 rounded-lg p-1.5 text-slate-500 opacity-0 transition hover:bg-slate-800 hover:text-slate-200 group-hover/msg:opacity-100 focus:opacity-100"
-                  >
-                    {copiedMsgId === msg.id ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-              <div
-                className={
-                  msg.role === 'user'
-                    ? 'space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100'
+                    ? 'max-w-[85%] space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100 sm:max-w-[75%]'
                     : 'w-full space-y-2.5 py-1 text-slate-200'
                 }
               >
@@ -623,14 +598,36 @@ export function SessionPane({
                   );
                 })}
               </div>
+              <div className="mt-1 flex items-center gap-1.5 px-1 text-[10px] text-slate-500">
+                <span>
+                  {msg.role === 'user' ? 'You' : msg.model || 'OpenCode'} ·{' '}
+                  {new Date(msg.createdAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+                {msg.role === 'user' && userFullText && (
+                  <button
+                    type="button"
+                    title={copiedMsgId === msg.id ? 'Copied' : 'Copy message'}
+                    onClick={() => {
+                      void navigator.clipboard.writeText(userFullText);
+                      setCopiedMsgId(msg.id);
+                      setTimeout(
+                        () => setCopiedMsgId((prev) => (prev === msg.id ? null : prev)),
+                        1600
+                      );
+                    }}
+                    className="rounded p-0.5 text-slate-500 opacity-0 transition hover:bg-slate-800 hover:text-slate-200 group-hover/msg:opacity-100 focus:opacity-100"
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
               </div>
-              <span className="mt-1 px-1 text-[10px] text-slate-500">
-                {msg.role === 'user' ? 'You' : msg.model || 'OpenCode'} ·{' '}
-                {new Date(msg.createdAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </span>
             </div>
             );
           })
