@@ -3,20 +3,20 @@
 [![CI](https://github.com/hgeorge21/opencode-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/hgeorge21/opencode-studio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-A self-hosted **Web-GUI** and **iPhone PWA** for [OpenCode](https://opencode.ai), built for always-on Linux hosts (**Bun** + `systemd --user` + **Tailscale Serve**) as well as local development on **Node.js 22+**.
+A self-hosted **Web-GUI** and **iPhone PWA** for [OpenCode](https://opencode.ai), built to run 24/7 on your **Linux machine** (**Bun** + `systemd --user`) and accessed privately from your PC and iPhone over **Tailscale** — with no open ports or public internet exposure.
 
 ---
 
-## Architecture at a Glance
+## How It Works
 
 ```text
   PC Browser (Split Panels) / iPhone PWA (Push & Mobile Shell)
                               │
-                   HTTPS (Tailscale Serve)
+             Private Encrypted HTTPS (Tailscale Serve)
                               │
                               ▼
        OpenCode Studio Control Plane (127.0.0.1:3737)
-       ├── Serves prebuilt Vite PWA (apps/web/dist)
+       ├── Serves the Web-GUI & iPhone PWA
        ├── SQLite metadata, folders, layouts & encrypted vault
        ├── SSE live updates + WebSocket PTY terminals (/ws/terminal)
        ├── GitHub PR/Issue sync, Cron/Webhook Automations & Web Push
@@ -25,148 +25,150 @@ A self-hosted **Web-GUI** and **iPhone PWA** for [OpenCode](https://opencode.ai)
        └──► Remote SSH Hosts (OpenSSH ControlMaster + -L tunnels)
 ```
 
+Everything stays bound to `127.0.0.1` on your Linux host. **Tailscale Serve** provides private tailnet-only access, identity authentication (`Tailscale-User-Login`), and automatic Let's Encrypt HTTPS (required for iPhone PWA installation and iOS Web Push).
+
 ---
 
 ## Features
 
-- **Multi-Provider & Google AI Ultra / Gemini Support**: Connects to OpenCode's native `Google AI Ultra plan` (`/connect`) and standard API-key providers, displaying model selectors, privacy-tier badges, and token/cost usage statistics in Settings.
-- **Color-Coded Nested Session Folders**: Unlimited folder/subfolder nesting with color rails, smart views (*Inbox*, *Running*, *Approvals*, *Pinned*, *PRs*, *Archived*), desktop drag-and-drop, and a touch-friendly mobile sheet.
-- **Git Branch Session Creation & Attachments**: Start sessions directly on an existing or newly created git branch, lock custom session titles, queue follow-up messages while a turn is busy, reply to interactive OpenCode questions/tool approvals, and attach images or files in the prompt composer.
-- **Desktop Split Panels (`dockview-react`)**: Lazily code-split and gated to desktop (`pointer: fine` & `>= 1024px`) so mobile stays lightweight. Drag sessions onto any pane edge alongside live diffs, resizable `xterm.js` PTY terminals, and the GitHub PR inspector, and save named layouts to SQLite.
-- **GitHub PR & Issue Linking**: Auto-detects open PRs and closing issues from the session's git branch (local or remote SSH), displays CI/review badges, and provides 1-click *Inject Context* and *Address Review Comments* actions.
-- **Remote SSH Hosts**: Imports `~/.ssh/config` and Tailscale peers (`tailscale status --json`), multiplexes connections via OpenSSH `ControlMaster`, bootstraps or attaches headless `opencode serve` on remote `127.0.0.1`, and provides interactive SSH terminals + remote workspace browsing.
-- **24/7 Automations & iOS Shortcuts**: Timezone-aware cron schedules, manual triggers, and authenticated webhook URLs that launch sessions inside designated folders and send Web Push alerts.
-- **Multi-Host Plugin Manager**: Manage npm, Git, and local `.opencode/plugins/` across local and SSH hosts with a validated `opencode.jsonc` editor and automatic `.bak` backups.
-- **iPhone PWA**: Full-screen standalone iOS shell with Dynamic Island / Home Indicator safe-area support, keyboard viewport anchoring, automatic SSE catch-up on resume, and iOS 16.4+ Web Push notifications.
+- **Google AI Ultra & Multi-Provider Support**: Connects to OpenCode's native `Google AI Ultra plan` (`/connect`) and standard API-key providers, with per-session model selection and token/cost usage stats in Settings.
+- **Color-Coded Nested Folders**: Unlimited folder/subfolder nesting with color rails, smart views (*Inbox*, *Running*, *Approvals*, *Pinned*, *PRs*, *Archived*), desktop drag-and-drop, and a touch-friendly mobile sheet.
+- **Git Branch Sessions & Prompt Attachments**: Create sessions directly on an existing or new git branch, lock custom session titles, queue follow-up messages while busy, reply to interactive OpenCode questions/tool approvals, and attach images or files.
+- **Desktop Split Panels (`dockview-react`)**: Drag sessions onto any pane edge alongside live diffs, resizable `xterm.js` PTY terminals, and the GitHub PR inspector, and save named layouts. Lazily loaded on desktop only so iPhone stays fast.
+- **GitHub PR & Issue Linking**: Auto-detects open PRs and closing issues from your session's git branch (local or remote SSH), shows live CI/review badges, and offers 1-click *Inject Context* and *Address Review Comments*.
+- **Remote SSH Hosts**: Imports `~/.ssh/config` and Tailscale peers (`tailscale status --json`), multiplexes connections via OpenSSH `ControlMaster`, runs headless `opencode serve` over `-L` tunnels, and includes interactive SSH terminals.
+- **24/7 Automations & iOS Shortcuts**: Timezone-aware cron schedules, manual triggers, and authenticated webhooks that launch sessions in chosen folders and send iPhone Web Push alerts.
+- **Multi-Host Plugin Manager**: Manage npm, Git, and local `.opencode/plugins/` across local and SSH hosts with a validated `opencode.jsonc` editor and `.bak` backups.
+- **iPhone PWA**: Full-screen standalone iOS shell with Dynamic Island / Home Indicator safe areas, keyboard anchoring, automatic SSE catch-up on resume, and iOS 16.4+ Web Push notifications.
 
 ---
 
-## Prerequisites
+## Easy Setup (Linux + Tailscale)
 
-| Requirement | Version / Notes |
-| --- | --- |
-| **Runtime** | [Bun](https://bun.sh) 1.x (recommended for Linux production; uses `bun:sqlite`) **or** [Node.js](https://nodejs.org) `>= 22.0.0` (uses built-in `node:sqlite`) |
-| **OpenCode CLI** | Installed and authenticated (`opencode`) |
-| **Tailscale** *(optional)* | Required for HTTPS Tailscale Serve, identity auth, and iOS Web Push |
-| **GitHub CLI (`gh`)** *(optional)* | Used as fallback for GitHub PR/Issue sync if `GITHUB_TOKEN` is unset |
+### Step 1: Set up Tailscale for Private Access
 
----
+We strongly recommend **[Tailscale](https://tailscale.com)** so your OpenCode Studio instance is privately accessible only to your own devices with automatic HTTPS (no port forwarding, reverse proxy config, or public exposure):
 
-## Quick Start
+1. Install and sign in to Tailscale on your **Linux host**, **PC**, and **iPhone**:
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   ```
+2. In your [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns), enable **MagicDNS** and **HTTPS Certificates** (required for `tailscale serve` and iPhone Web Push).
 
-### Option A: Run from a GitHub Release Tarball (Recommended for Production)
+### Step 2: Clone and Run the One-Command Installer
 
-Every GitHub Release attaches a self-contained bundle (`opencode-studio-<tag>.tar.gz`) that already includes the prebuilt production Web PWA (`apps/web/dist`) and Linux `systemd` templates (`deploy/`).
+On your Linux host:
 
 ```bash
-# 1. Download opencode-studio-<tag>.tar.gz and SHA256SUMS.txt from GitHub Releases
-sha256sum -c SHA256SUMS.txt
-
-# 2. Extract and install production dependencies only
-tar -xzf opencode-studio-<tag>.tar.gz
-cd opencode-studio-<tag>
-bun install --frozen-lockfile --production
-
-# 3. Copy and edit environment configuration (optional)
-cp .env.example .env
-
-# 4. Start the Control Plane (serves both API and built Web PWA on http://127.0.0.1:3737)
-bun run apps/server/src/index.ts
+git clone https://github.com/hgeorge21/opencode-studio.git ~/opencode-studio
+bash ~/opencode-studio/deploy/install-linux.sh
 ```
 
-> Using Node 22 instead of Bun? Run `npm ci --omit=dev` and start with `node --experimental-strip-types apps/server/src/index.ts`.
+The installer automatically:
+- Installs **Bun** and **OpenCode** if not already installed.
+- Installs dependencies and builds the Web-GUI / PWA.
+- Generates `~/.config/opencode-studio/env` with a random server password and Tailscale auth enabled.
+- Installs and starts `opencode-serve.service` and `opencode-studio.service` via `systemd --user` (with `loginctl enable-linger` so they stay up 24/7).
+- Exposes `http://127.0.0.1:3737` privately over your tailnet via `tailscale serve --bg` and prints your `https://<host>.<tailnet>.ts.net` URL.
+
+### Step 3: Connect Your AI Provider (and Optional GitHub CLI)
+
+```bash
+# Authenticate OpenCode (e.g. Google AI Ultra plan or API key provider)
+opencode
+# Inside OpenCode, run: /connect
+
+# Optional: log in to GitHub CLI for PR/Issue linking
+gh auth login
+```
+
+### Step 4: Open on PC and iPhone
+
+- **PC Browser**: Open `https://<your-host>.<your-tailnet>.ts.net` (supports drag-and-drop split panels).
+- **iPhone PWA**: Open the same URL in **Safari**, tap **Share → Add to Home Screen**, open the installed app, and enable Web Push in **More → Settings**.
 
 ---
 
-### Option B: Always-On Linux Server (`systemd --user` + Tailscale Serve)
+## Updating & Managing Services
 
-1. Clone the repository on your Linux host:
-   ```bash
-   git clone https://github.com/hgeorge21/opencode-studio.git ~/opencode-studio
-   ```
-2. Run the bootstrap script (installs Bun and OpenCode if missing, builds the Web PWA, generates `~/.config/opencode-studio/env`, enables `opencode-serve.service` and `opencode-studio.service`, enables user linger, and configures `tailscale serve`):
-   ```bash
-   bash ~/opencode-studio/deploy/install-linux.sh
-   ```
-3. Authenticate your AI provider inside OpenCode on the host:
-   ```bash
-   opencode
-   # Inside OpenCode, run: /connect -> Google AI Ultra plan (or your preferred provider)
-   ```
-4. *(Optional)* Log in to GitHub CLI for PR/Issue integration:
-   ```bash
-   gh auth login
-   ```
-5. Open `https://<your-host>.<your-tailnet>.ts.net` on desktop, or on iPhone Safari tap **Share → Add to Home Screen**, open the installed app, and enable Web Push in **More → Settings**.
-
-#### Managing Services on Linux
+To update to the latest version on your Linux host:
 
 ```bash
-# Check service status
+cd ~/opencode-studio
+git pull
+bash ~/opencode-studio/deploy/install-linux.sh
+```
+
+Useful `systemd --user` commands:
+
+```bash
+# Check status
 systemctl --user status opencode-serve opencode-studio
 
-# Restart after config or code updates
+# Restart services (e.g. after editing ~/.config/opencode-studio/env)
 systemctl --user restart opencode-serve opencode-studio
 
-# Follow logs
+# Follow live logs
 journalctl --user -u opencode-studio -f
 journalctl --user -u opencode-serve -f
+
+# Check your Tailscale HTTPS URL
+tailscale serve status
 ```
-
----
-
-### Option C: Local Development (macOS / Linux / Windows)
-
-```bash
-git clone https://github.com/hgeorge21/opencode-studio.git
-cd opencode-studio
-
-# Install workspace dependencies (use either bun or npm)
-bun install
-# or: npm install
-```
-
-Start the Control Plane and Vite dev server in two terminals:
-
-```bash
-# Terminal 1: Control Plane on http://127.0.0.1:3737
-bun run dev:server
-# or with Node 22+:
-# npm run dev:server:node
-
-# Terminal 2: Vite Frontend + PWA on http://127.0.0.1:5173 (proxies /api and /ws to :3737)
-bun run --cwd apps/web dev
-# or:
-# npm run dev:web
-```
-
-Make sure a local OpenCode headless server is running if you want live sessions:
-
-```bash
-opencode serve --hostname 127.0.0.1 --port 4096
-```
-
-Then open **http://127.0.0.1:5173** in your browser.
 
 ---
 
 ## Configuration
 
-Copy `.env.example` or edit `~/.config/opencode-studio/env` (when using `systemd`). All settings have safe local defaults:
+The installer creates `~/.config/opencode-studio/env` (mode `600`). You can edit it anytime and restart the service:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PORT` | `3737` | HTTP/WebSocket port for the Control Plane |
-| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` behind Tailscale Serve or a reverse proxy) |
+| `PORT` | `3737` | Control Plane port |
+| `HOST` | `127.0.0.1` | Bind address (keep `127.0.0.1` behind Tailscale Serve) |
+| `LOCAL_OPENCODE_URL` | `http://127.0.0.1:4096` | Local `opencode serve` URL |
+| `LOCAL_OPENCODE_PASSWORD` | *(auto-generated)* | Password shared with local `opencode serve` |
+| `REQUIRE_TAILSCALE_AUTH` | `true` *(installer)* | Require `Tailscale-User-Login` header on `/api/*` and `/ws/terminal` |
+| `ALLOWED_TAILSCALE_USERS` | `""` | Optional comma-separated allowlist of Tailscale emails (blank allows anyone on your tailnet) |
+| `GITHUB_TOKEN` | `""` | Optional GitHub PAT (falls back to `gh auth token` automatically) |
 | `STUDIO_DATA_DIR` | `~/.local/share/opencode-studio` | Directory for SQLite DB, SSH control sockets, and encryption key |
-| `STUDIO_DB_PATH` | `<STUDIO_DATA_DIR>/studio.db` | Override path for the SQLite database file |
-| `LOCAL_OPENCODE_URL` | `http://127.0.0.1:4096` | Base URL for the local `opencode serve` instance |
-| `LOCAL_OPENCODE_PASSWORD` | `""` | Password for local `opencode serve` (also falls back to `OPENCODE_SERVER_PASSWORD`) |
-| `STUDIO_SECRET_KEY` | *(auto-generated)* | Optional encryption key for stored credentials (otherwise persisted in `<STUDIO_DATA_DIR>/.studio-secret.key`) |
-| `REQUIRE_TAILSCALE_AUTH` | `false` | Require `Tailscale-User-Login` identity header on `/api/*` and `/ws/terminal` (`true` recommended behind `tailscale serve`) |
-| `ALLOWED_TAILSCALE_USERS` | `""` | Comma-separated allowlist of Tailscale logins (blank allows any member of your tailnet when auth is enabled) |
-| `GITHUB_TOKEN` | `""` | GitHub PAT for PR/Issue integration (falls back to `gh auth token` if unset) |
-| `VAPID_SUBJECT` | `mailto:admin@example.com` | Contact URI included in Web Push VAPID claims |
+| `VAPID_SUBJECT` | `mailto:admin@example.com` | Contact URI for iOS Web Push VAPID keys |
+
+See [.env.example](./.env.example) for a full template.
+
+---
+
+## Local Development (Contributors)
+
+If you want to hack on the UI or server locally (macOS, Linux, or Windows with Bun or Node.js `>= 22`):
+
+```bash
+bun install
+
+# Terminal 1: Control Plane on http://127.0.0.1:3737
+bun run dev:server
+# (or with Node 22+: npm run dev:server:node)
+
+# Terminal 2: Vite Dev Server on http://127.0.0.1:5173 (proxies /api and /ws to :3737)
+bun run --cwd apps/web dev
+```
+
+Run checks and tests:
+
+```bash
+# Bun
+bun run --cwd packages/shared typecheck
+bun run --cwd apps/server typecheck
+bun run --cwd apps/web typecheck
+bun test apps/server/test/server.test.ts
+bun run --cwd apps/web build
+
+# Node 22+
+npm run typecheck
+npm test
+npm run build
+```
 
 ---
 
@@ -175,65 +177,34 @@ Copy `.env.example` or edit `~/.config/opencode-studio/env` (when using `systemd
 ```text
 opencode-studio/
 ├── apps/
-│   ├── server/           # Hono Control Plane API, SQLite repo, SSH/PTY, GitHub, Automations, Push
+│   ├── server/           # Hono Control Plane API, SQLite, SSH/PTY, GitHub, Automations, Push
 │   └── web/              # React 19 + Vite + Tailwind v4 Web-GUI & iPhone PWA
 ├── packages/
-│   └── shared/           # Shared TypeScript types and Zod schemas (@opencode-studio/shared)
-├── deploy/               # Linux bootstrap script, systemd --user units, Tailscale Serve helper
+│   └── shared/           # Shared TypeScript types and Zod schemas
+├── deploy/               # Linux installer, systemd --user units, Tailscale Serve script
 ├── scripts/              # Icon generator + release bump, packaging, and smoke-test scripts
-├── docs/                 # Operational documentation (RELEASING.md)
+├── docs/                 # Release process documentation (RELEASING.md)
 └── .github/              # CI, Prepare Release PR, and Release GitHub Actions workflows
-```
-
----
-
-## Testing & Verification
-
-Run typechecks, unit/integration tests, and production builds locally:
-
-```bash
-# With Node 22+ / npm
-npm run typecheck
-npm test
-npm run build
-
-# With Bun
-bun run --cwd packages/shared typecheck
-bun run --cwd apps/server typecheck
-bun run --cwd apps/web typecheck
-bun test apps/server/test/server.test.ts
-bun run --cwd apps/web build
-```
-
-Verify release packaging and end-to-end tarball smoke testing locally:
-
-```bash
-bun run release:check
-bun run release:package
-bun run release:verify
 ```
 
 ---
 
 ## CI/CD & Releases
 
-- **CI (`.github/workflows/ci.yml`)**: Runs automatically on PRs and pushes to `main`, verifying lockstep versions, typechecks, server tests, and builds on both **Node 22** (`node:sqlite`) and **Bun** (`bun:sqlite`), plus a full release tarball boot smoke test.
-- **Prepare Release (`.github/workflows/prepare-release.yml`)**: Trigger from **GitHub → Actions → Prepare Release → Run workflow** (or `gh workflow run prepare-release.yml -f bump=patch`). Bumps all workspace `package.json` files and lockfiles in lockstep, verifies tests, and opens a `release/vX.Y.Z` PR against `main`.
-- **Release (`.github/workflows/release.yml`)**: Runs automatically when a `release/vX.Y.Z` PR is merged into `main` (also supports `workflow_dispatch` and `v*` tags). Re-runs all tests, packages and smoke-tests `opencode-studio-<tag>.tar.gz` + `SHA256SUMS.txt` + `build-info.json`, creates tag `vX.Y.Z`, and publishes the GitHub Release.
+- **CI (`.github/workflows/ci.yml`)**: Runs on PRs and pushes to `main`, verifying typechecks, tests, builds on Node 22 & Bun, and a release tarball smoke test.
+- **Prepare Release (`.github/workflows/prepare-release.yml`)**: Run from **GitHub → Actions → Prepare Release → Run workflow** to bump workspace versions and lockfiles in lockstep and open a `release/vX.Y.Z` PR.
+- **Release (`.github/workflows/release.yml`)**: Merging a `release/vX.Y.Z` PR automatically runs full tests, packages and smoke-tests `opencode-studio-<tag>.tar.gz` + `SHA256SUMS.txt` + `build-info.json`, tags `vX.Y.Z`, and publishes the GitHub Release.
 
-See [docs/RELEASING.md](./docs/RELEASING.md) for the complete release guide.
+See [docs/RELEASING.md](./docs/RELEASING.md) for details (including installing directly from a release tarball).
 
 ---
 
 ## Troubleshooting
 
-- **Control Plane starts but sessions show offline**: Confirm `opencode serve` is listening on `127.0.0.1:4096` and that `LOCAL_OPENCODE_PASSWORD` matches `OPENCODE_SERVER_PASSWORD`:
-  ```bash
-  curl -sf http://127.0.0.1:3737/api/health
-  ```
-- **HTTP `401` on `/api/*` locally**: Ensure `REQUIRE_TAILSCALE_AUTH=false` when accessing `http://127.0.0.1:3737` directly without Tailscale Serve.
-- **iOS Web Push notifications don't appear**: iOS requires HTTPS (via `tailscale serve`) **and** opening the app from the Home Screen icon (**Share → Add to Home Screen**), not directly inside Safari.
-- **GitHub PR badges aren't loading**: Either set `GITHUB_TOKEN` in your env file or authenticate `gh auth login` on the host running OpenCode Studio.
+- **`tailscale serve` asks to enable Serve or HTTPS**: Open your [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns) and turn on **MagicDNS** and **HTTPS Certificates**, then re-run `bash ~/opencode-studio/deploy/tailscale-serve.sh`.
+- **Sessions show offline**: Check `systemctl --user status opencode-serve` and `curl -sf http://127.0.0.1:3737/api/health`.
+- **iOS Web Push notifications don't appear**: Make sure you access OpenCode Studio over its `https://*.ts.net` URL and launch it from the **Home Screen** icon (not inside Safari).
+- **GitHub PR badges aren't showing**: Run `gh auth status` on the Linux host (or set `GITHUB_TOKEN` in `~/.config/opencode-studio/env` and restart `opencode-studio`).
 
 ---
 
