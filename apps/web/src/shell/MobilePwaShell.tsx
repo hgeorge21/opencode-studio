@@ -16,7 +16,7 @@ import { HostsView } from '../features/hosts/HostsView.tsx';
 import { PluginsView } from '../features/plugins/PluginsView.tsx';
 import { SessionPane } from '../features/session/SessionPane.tsx';
 import { SettingsView } from '../features/settings/SettingsView.tsx';
-import { useMobileViewport } from '../lib/device.ts';
+import { useMobileViewport, usePwaEnvironment } from '../lib/device.ts';
 import { useStudio } from '../store/studio.tsx';
 
 type MobileTab = 'folders' | 'chat' | 'prs' | 'hosts' | 'more';
@@ -24,7 +24,8 @@ type MoreSubTab = 'automations' | 'plugins' | 'settings';
 
 export function MobilePwaShell() {
   const { selectedSessionId, setSelectedSessionId, sessions } = useStudio();
-  const { height: visualHeight, keyboardOpen } = useMobileViewport();
+  const { height: visualHeight, offsetTop, keyboardOpen } = useMobileViewport();
+  const { isStandalone } = usePwaEnvironment();
   const [tab, setTab] = useState<MobileTab>(selectedSessionId ? 'chat' : 'folders');
   const [moreTab, setMoreTab] = useState<MoreSubTab>('automations');
   const [selectedLink, setSelectedLink] = useState<SessionLink | undefined>(undefined);
@@ -37,9 +38,18 @@ export function MobilePwaShell() {
 
   return (
     <div
-      className="fixed inset-x-0 top-0 flex flex-col overflow-hidden bg-[#0b0e14] text-slate-100"
+      className={`flex flex-col overflow-hidden bg-[#0b0e14] text-slate-100 ${
+        keyboardOpen ? 'fixed inset-x-0' : 'relative h-full w-full'
+      }`}
       style={{
-        height: visualHeight ? `${visualHeight}px` : '100%',
+        top: keyboardOpen ? `${offsetTop}px` : undefined,
+        height:
+          keyboardOpen && visualHeight
+            ? `${visualHeight}px`
+            : isStandalone
+              ? '100lvh'
+              : undefined,
+        minHeight: !keyboardOpen && isStandalone ? '100lvh' : undefined,
         paddingTop: 'var(--safe-top)',
       }}
     >
@@ -60,6 +70,7 @@ export function MobilePwaShell() {
             <SessionPane
               sessionId={activeSession.id}
               isMobile
+              keyboardOpen={keyboardOpen}
               onBack={() => setTab('folders')}
               onOpenPrInspector={(_sid, lnk) => {
                 setSelectedLink(lnk);

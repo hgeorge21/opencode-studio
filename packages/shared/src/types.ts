@@ -138,6 +138,7 @@ export const SessionMetaSchema = z.object({
   opencodeSessionId: z.string(),
   folderId: z.string().nullable(),
   title: z.string(),
+  titleLocked: z.boolean().optional(),
   colorOverride: z.string().nullable().optional(),
   pinned: z.boolean().default(false),
   archived: z.boolean().default(false),
@@ -159,9 +160,18 @@ export const CreateSessionInputSchema = z.object({
   folderId: z.string().nullable().optional(),
   title: z.string().min(1).max(160).optional(),
   workspacePath: z.string().optional(),
+  gitBranch: z.string().min(1).max(160).optional(),
+  createBranch: z.boolean().optional(),
   model: z.string().optional(),
 });
 export type CreateSessionInput = z.infer<typeof CreateSessionInputSchema>;
+
+export const PromptAttachmentSchema = z.object({
+  name: z.string().max(255).optional(),
+  mime: z.string().min(1).max(120),
+  dataUrl: z.string().min(1),
+});
+export type PromptAttachment = z.infer<typeof PromptAttachmentSchema>;
 
 export const UpdateSessionInputSchema = z.object({
   folderId: z.string().nullable().optional(),
@@ -176,13 +186,16 @@ export type UpdateSessionInput = z.infer<typeof UpdateSessionInputSchema>;
 
 export const MessagePartSchema = z.object({
   id: z.string(),
-  type: z.enum(['text', 'reasoning', 'tool', 'file', 'diff', 'step']),
+  type: z.enum(['text', 'reasoning', 'tool', 'file', 'image', 'diff', 'step']),
   text: z.string().optional(),
   toolName: z.string().optional(),
   toolState: z.enum(['pending', 'running', 'completed', 'error', 'approval_required']).optional(),
   toolInput: z.unknown().optional(),
   toolOutput: z.string().optional(),
   filePath: z.string().optional(),
+  fileName: z.string().optional(),
+  imageUrl: z.string().optional(),
+  mime: z.string().optional(),
   diff: z.string().optional(),
   permissionId: z.string().optional(),
 });
@@ -324,6 +337,67 @@ export const ProviderInfoSchema = z.object({
   ),
 });
 export type ProviderInfo = z.infer<typeof ProviderInfoSchema>;
+
+// OpenCode Usage & Stats
+export interface UsageTokenBreakdown {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface UsageModelStats {
+  providerId: string;
+  modelId: string;
+  variant?: string;
+  steps: number;
+  tokens: UsageTokenBreakdown;
+  cost: number;
+}
+
+export interface UsageMeter {
+  percent: number;
+  limited: boolean;
+  resetsAt: number;
+}
+
+export interface UsageSummary {
+  hostId: string;
+  range?: { from: number; to: number };
+  sessions: number;
+  subagents: number;
+  prompts: number;
+  steps: number;
+  activeDays: number;
+  streak: number;
+  cost: number;
+  tokens: UsageTokenBreakdown;
+  tools: {
+    calls: number;
+    succeeded: number;
+    failed: number;
+    unfinished: number;
+  };
+  models: UsageModelStats[];
+  activity: Array<{ date: string; steps: number }>;
+  limits?: {
+    workspaceName?: string;
+    usageURL?: string;
+    go?: {
+      rolling: UsageMeter;
+      weekly: UsageMeter;
+      monthly: UsageMeter;
+    };
+    budgets?: Array<{
+      id: string;
+      spent: number;
+      limit: number;
+      resetsAt: number;
+    }>;
+  } | null;
+  error?: string;
+}
 
 // Push Subscriptions
 export const PushSubscriptionInputSchema = z.object({

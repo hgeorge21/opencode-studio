@@ -10,6 +10,7 @@ import type {
   Host,
   OpenCodePlugin,
   PendingQuestion,
+  PromptAttachment,
   ProviderInfo,
   SessionLink,
   SessionMessage,
@@ -17,6 +18,7 @@ import type {
   StudioEvent,
   UpdateFolderInput,
   UpdateSessionInput,
+  UsageSummary,
   WorkspaceLayout,
 } from '@opencode-studio/shared';
 
@@ -75,10 +77,15 @@ export const api = {
       offline: boolean;
       error?: string;
     }>(`/api/sessions/${sessionId}/messages`),
-  sendPrompt: (sessionId: string, text: string, model?: string) =>
+  sendPrompt: (
+    sessionId: string,
+    text: string,
+    model?: string,
+    files?: PromptAttachment[]
+  ) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/prompt`, {
       method: 'POST',
-      body: JSON.stringify({ text, model }),
+      body: JSON.stringify({ text, model, ...(files && files.length > 0 ? { files } : {}) }),
     }),
   abortSession: (sessionId: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/abort`, { method: 'POST' }),
@@ -196,11 +203,32 @@ export const api = {
   disconnectHost: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/hosts/${id}/disconnect`, { method: 'POST' }),
   browseHost: (id: string, path?: string) =>
-    apiFetch<{ entries: Array<{ name: string; path: string; isDir: boolean; isGitRepo: boolean }> }>(
+    apiFetch<{
+      path?: string;
+      entries: Array<{ name: string; path: string; isDir: boolean; isGitRepo: boolean }>;
+    }>(
       `/api/hosts/${id}/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`
     ),
+  listHostBranches: (id: string, path: string) =>
+    apiFetch<{
+      isGitRepo: boolean;
+      currentBranch: string | null;
+      branches: string[];
+      error?: string;
+    }>(`/api/hosts/${id}/branches?path=${encodeURIComponent(path)}`),
   listHostProviders: (id: string) =>
     apiFetch<{ providers: ProviderInfo[] }>(`/api/hosts/${id}/providers`),
+  getHostUsage: (
+    id: string,
+    opts?: { from?: number; to?: number; timezone?: string }
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.from !== undefined) params.set('from', String(opts.from));
+    if (opts?.to !== undefined) params.set('to', String(opts.to));
+    if (opts?.timezone) params.set('timezone', opts.timezone);
+    const qs = params.toString();
+    return apiFetch<{ usage: UsageSummary }>(`/api/hosts/${id}/usage${qs ? `?${qs}` : ''}`);
+  },
 
   // Layouts
   listLayouts: () => apiFetch<{ layouts: WorkspaceLayout[] }>('/api/layouts'),

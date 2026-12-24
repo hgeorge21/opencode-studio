@@ -396,11 +396,16 @@ export class StudioRepository {
     const existing = this.getSession(id);
     if (!existing) return null;
 
+    const hasTitlePatch = patch.title !== undefined && patch.title.trim().length > 0;
+    const nextTitle = hasTitlePatch ? patch.title!.trim() : existing.title;
+    const nextTitleLocked = hasTitlePatch ? 1 : existing.titleLocked ? 1 : 0;
+
     this.db
       .prepare(
         `UPDATE session_meta SET
           folder_id = ?,
           title = ?,
+          title_locked = ?,
           color_override = ?,
           pinned = ?,
           archived = ?,
@@ -410,7 +415,8 @@ export class StudioRepository {
       )
       .run(
         patch.folderId !== undefined ? patch.folderId : existing.folderId,
-        patch.title ?? existing.title,
+        nextTitle,
+        nextTitleLocked,
         patch.colorOverride !== undefined ? patch.colorOverride : existing.colorOverride ?? null,
         patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : existing.pinned ? 1 : 0,
         patch.archived !== undefined ? (patch.archived ? 1 : 0) : existing.archived ? 1 : 0,
@@ -419,6 +425,26 @@ export class StudioRepository {
         id
       );
 
+    return this.getSession(id);
+  }
+
+  /**
+   * Atomically updates an unlocked default session title from auto-summarization.
+   * Never overwrites a manually renamed session even under concurrent requests.
+   */
+  setAutoSessionTitle(id: string, title: string): SessionMeta | null {
+    const trimmed = title.trim();
+    if (!trimmed) return null;
+    const res = this.db
+      .prepare(
+        `UPDATE session_meta SET
+          title = ?
+        WHERE id = ?
+          AND title_locked = 0
+          AND lower(trim(title)) IN ('', 'new session', 'untitled session')`
+      )
+      .run(trimmed, id);
+    if (Number(res.changes) === 0) return null;
     return this.getSession(id);
   }
 
@@ -458,6 +484,7 @@ export class StudioRepository {
       opencodeSessionId: String(row.opencode_session_id),
       folderId: (row.folder_id as string | null) ?? null,
       title: String(row.title),
+      titleLocked: Boolean(row.title_locked),
       colorOverride: (row.color_override as string | null) ?? null,
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),

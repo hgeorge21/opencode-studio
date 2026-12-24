@@ -1,4 +1,4 @@
-import type { ProviderInfo } from '@opencode-studio/shared';
+import type { ProviderInfo, UsageSummary } from '@opencode-studio/shared';
 import type { StudioConfig } from '../config.ts';
 import type { StudioRepository } from '../db/repo.ts';
 import type { StudioEventBus } from '../events.ts';
@@ -122,7 +122,7 @@ export class OpenCodeManager {
    */
   async autoSummarizeTitle(sessionMetaId: string, firstPrompt: string): Promise<void> {
     const initial = this.repo.getSession(sessionMetaId);
-    if (!initial || !isDefaultSessionTitle(initial.title)) return;
+    if (!initial || initial.titleLocked || !isDefaultSessionTitle(initial.title)) return;
 
     const client = this.getClient(initial.hostId);
     let generatedTitle: string | null = null;
@@ -189,9 +189,9 @@ export class OpenCodeManager {
 
     // Never overwrite if the user manually renamed the session while summarizing
     const latest = this.repo.getSession(sessionMetaId);
-    if (!latest || !isDefaultSessionTitle(latest.title)) return;
+    if (!latest || latest.titleLocked || !isDefaultSessionTitle(latest.title)) return;
 
-    const updated = this.repo.updateSession(sessionMetaId, { title: finalTitle });
+    const updated = this.repo.setAutoSessionTitle(sessionMetaId, finalTitle);
     if (updated) {
       this.events.publish('session.changed', updated);
     }
@@ -227,6 +227,53 @@ export class OpenCodeManager {
     if (!client) return this.fallbackProviders();
     const list = await client.listProviders();
     return list.length > 0 ? list : this.fallbackProviders();
+  }
+
+  async getUsage(
+    hostId: string,
+    opts?: { from?: number; to?: number; timezone?: string }
+  ): Promise<UsageSummary> {
+    const empty: UsageSummary = {
+      hostId,
+      sessions: 0,
+      subagents: 0,
+      prompts: 0,
+      steps: 0,
+      activeDays: 0,
+      streak: 0,
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      tools: { calls: 0, succeeded: 0, failed: 0, unfinished: 0 },
+      models: [],
+      activity: [],
+      limits: null,
+    };
+
+    const client = this.getClient(hostId);
+    if (!client) {
+      return { ...empty, error: `Host '${hostId}' is not connected.` };
+    }
+
+    try {
+      const [stats, limits] = await Promise.all([
+        client.getUsageStats(opts),
+        client.getUsageLimits(),
+      ]);
+      if (!stats) {
+        return {
+          ...empty,
+          limits,
+          error: 'Usage statistics require OpenCode v2.',
+        };
+      }
+      return {
+        hostId,
+        ...stats,
+        limits,
+      };
+    } catch (err) {
+      return { ...empty, error: (err as Error).message };
+    }
   }
 
   private fallbackProviders(): ProviderInfo[] {
@@ -393,7 +440,7 @@ export class OpenCodeManager {
   }
 }
 
-function isDefaultSessionTitle(title: string | null | undefined): boolean {
+export function isDefaultSessionTitle(title: string | null | undefined): boolean {
   const t = (title || '').trim().toLowerCase();
   return !t || t === 'new session' || t === 'untitled session';
 }

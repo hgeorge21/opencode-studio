@@ -472,4 +472,100 @@ describe('opencode-studio server core', () => {
     expect(deletedTemp).toBe(true);
     expect(services.repo.getSession(session.id)?.title).toBe('Configure Tailscale HTTPS Proxy');
   });
+
+  it('never overrides a manually renamed title or an existing session with user messages', async () => {
+    const http = await import('node:http');
+    let summarizeCalled = false;
+    const mockV2 = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (req.url === '/api/event') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c.toString()));
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { title?: string };
+          if (parsed.title === '__studio_title_summary__') summarizeCalled = true;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: 'ses_existing_1', title: parsed.title || 'New Session' }));
+        });
+        return;
+      }
+      if (req.url?.startsWith('/api/session/ses_existing_1/message') && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'msg_u1',
+                time: { created: Date.now() - 10000 },
+                type: 'user',
+                content: [{ type: 'text', text: 'First question' }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url?.startsWith('/api/session/ses_existing_1/prompt') && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'New Session' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    // 1) Unlocked default title WITH existing user messages: prompt must NOT trigger auto-summarize
+    const p1 = await app.request(`/api/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Follow-up question from phone' }),
+    });
+    expect(p1.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(summarizeCalled).toBe(false);
+    expect(services.repo.getSession(session.id)?.title).toBe('New Session');
+
+    // 2) Manual rename locks title even if renamed to "New Session"
+    const patchRes = await app.request(`/api/sessions/${session.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'My Custom Title' }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(services.repo.getSession(session.id)?.titleLocked).toBe(true);
+    expect(services.repo.setAutoSessionTitle(session.id, 'Overridden')).toBeNull();
+    await services.opencodeManager.autoSummarizeTitle(session.id, 'Another phone prompt');
+    expect(services.repo.getSession(session.id)?.title).toBe('My Custom Title');
+  });
 });

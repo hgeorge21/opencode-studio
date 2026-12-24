@@ -32,6 +32,17 @@ import { SettingsView } from '../features/settings/SettingsView.tsx';
 
 type NavTab = 'workspace' | 'hosts' | 'automations' | 'plugins' | 'settings';
 
+function smartSplitDirection(dock: DockviewApi): 'right' | 'below' {
+  const ref = dock.activePanel;
+  if (ref && (ref.api.width > 0 || ref.api.height > 0)) {
+    return ref.api.width >= ref.api.height ? 'right' : 'below';
+  }
+  if (dock.width > 0 || dock.height > 0) {
+    return dock.width >= dock.height ? 'right' : 'below';
+  }
+  return 'right';
+}
+
 function StudioDockTab(props: IDockviewPanelHeaderProps<{ sessionId?: string }>) {
   const { refreshFoldersAndSessions } = useStudio();
   const [title, setTitle] = useState(props.api.title || '');
@@ -40,19 +51,32 @@ function StudioDockTab(props: IDockviewPanelHeaderProps<{ sessionId?: string }>)
   const isSessionTab = props.api.id.startsWith('session_');
   const sessionId = isSessionTab ? props.api.id.slice('session_'.length) : null;
 
+  const commitInFlightRef = useRef(false);
+
   useEffect(() => {
     const disposable = props.api.onDidTitleChange((e) => setTitle(e.title));
     return () => disposable.dispose();
   }, [props.api]);
 
   const commitRename = async () => {
+    if (commitInFlightRef.current) return;
     const trimmed = draft.trim();
     setEditing(false);
     if (!sessionId || !trimmed || trimmed === title) return;
+    const prevTitle = title;
+    commitInFlightRef.current = true;
     props.api.setTitle(trimmed);
     setTitle(trimmed);
-    await api.updateSession(sessionId, { title: trimmed });
-    await refreshFoldersAndSessions();
+    try {
+      await api.updateSession(sessionId, { title: trimmed });
+      await refreshFoldersAndSessions();
+    } catch {
+      // Revert tab title if server update failed so UI stays consistent with persisted state
+      props.api.setTitle(prevTitle);
+      setTitle(prevTitle);
+    } finally {
+      commitInFlightRef.current = false;
+    }
   };
 
   return (
@@ -205,7 +229,7 @@ export function DesktopDockShell() {
       title: `Terminal (${hostId})`,
       params: { hostId, cwd },
       position: dock.activePanel
-        ? { referencePanel: dock.activePanel, direction: 'below' }
+        ? { referencePanel: dock.activePanel, direction: smartSplitDirection(dock) }
         : undefined,
     });
   }, []);
@@ -225,7 +249,7 @@ export function DesktopDockShell() {
       title: `${link.kind === 'pr' ? 'PR' : 'Issue'} #${link.number}`,
       params: { sessionId, link },
       position: dock.activePanel
-        ? { referencePanel: dock.activePanel, direction: 'right' }
+        ? { referencePanel: dock.activePanel, direction: smartSplitDirection(dock) }
         : undefined,
     });
   }, []);

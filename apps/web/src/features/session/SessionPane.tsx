@@ -23,13 +23,14 @@ import { useStudio } from '../../store/studio.tsx';
 import { MoveFolderSheet } from '../folders/MoveFolderSheet.tsx';
 import { LinkPickerModal } from '../github/LinkPickerModal.tsx';
 import { PrIssueBadges } from '../github/PrIssueBadges.tsx';
-import { PromptComposer } from './PromptComposer.tsx';
+import { PromptComposer, type ComposerAttachment } from './PromptComposer.tsx';
 import { QuestionCard } from './QuestionCard.tsx';
 import { ToolActivityGroup } from './ToolActivityGroup.tsx';
 
 interface SessionPaneProps {
   sessionId: string;
   isMobile?: boolean;
+  keyboardOpen?: boolean;
   inDockTab?: boolean;
   onBack?: () => void;
   onOpenDiff?: (sessionId: string) => void;
@@ -40,6 +41,7 @@ interface SessionPaneProps {
 export function SessionPane({
   sessionId,
   isMobile = false,
+  keyboardOpen = false,
   inDockTab = false,
   onBack,
   onOpenDiff,
@@ -65,16 +67,43 @@ export function SessionPane({
   const [offline, setOffline] = useState(false);
   const [offlineError, setOfflineError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
+  const [queuedMessages, setQueuedMessages] = useState<
+    Array<{ id: string; text: string; attachments: ComposerAttachment[] }>
+  >([]);
   const pendingOptimisticRef = useRef<Array<{ msg: SessionMessage; text: string; sentAt: number }>>([]);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const needsInitialScrollRef = useRef(true);
+  const forceScrollNextRef = useRef(false);
+  const nearBottomRef = useRef(true);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollContainerRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    } else {
+      endRef.current?.scrollIntoView({ behavior });
+    }
+  }, []);
+
+  // Reset timeline state and arm initial auto-scroll whenever switching sessions
+  useEffect(() => {
+    needsInitialScrollRef.current = true;
+    nearBottomRef.current = true;
+    pendingOptimisticRef.current = [];
+    setMessages([]);
+    setPendingQuestions([]);
+    setQueuedMessages([]);
+    setAttachments([]);
+  }, [sessionId]);
 
   const loadMessages = useCallback(async () => {
     try {
@@ -133,9 +162,45 @@ export function SessionPane({
     return () => clearInterval(timer);
   }, [session?.status, loadMessages]);
 
+  const lastMessageSignature = useMemo(() => {
+    const last = messages[messages.length - 1];
+    if (!last) return '';
+    return `${last.id}:${last.parts.length}:${last.parts.reduce((sum, p) => sum + (p.text?.length ?? 0), 0)}`;
+  }, [messages]);
+
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+    if (messages.length === 0 && pendingQuestions.length === 0) return;
+
+    if (needsInitialScrollRef.current) {
+      needsInitialScrollRef.current = false;
+      nearBottomRef.current = true;
+      let raf2: number | null = null;
+      const raf1 = requestAnimationFrame(() => {
+        scrollToBottom('auto');
+        raf2 = requestAnimationFrame(() => scrollToBottom('auto'));
+      });
+      const timer = window.setTimeout(() => scrollToBottom('auto'), 120);
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2 !== null) cancelAnimationFrame(raf2);
+        window.clearTimeout(timer);
+      };
+    }
+
+    if (forceScrollNextRef.current || nearBottomRef.current) {
+      forceScrollNextRef.current = false;
+      const raf = requestAnimationFrame(() => scrollToBottom('smooth'));
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [messages.length, pendingQuestions.length, lastMessageSignature, scrollToBottom]);
+
+  useEffect(() => {
+    if (!isMobile || !keyboardOpen) return;
+    const raf = requestAnimationFrame(() => {
+      scrollToBottom('auto');
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isMobile, keyboardOpen, scrollToBottom]);
 
   const mergedMessages = useMemo(() => {
     const result: Array<SessionMessage & { visibleParts: MessagePart[] }> = [];
@@ -168,34 +233,57 @@ export function SessionPane({
   }, [providersByHost, session?.hostId]);
 
   const dispatchPromptNow = useCallback(
-    async (text: string) => {
+    async (text: string, files: ComposerAttachment[] = []) => {
       if (!session) return;
       setSending(true);
       setError(null);
+
+      const safeText = text.trim();
+      const parts: MessagePart[] = [];
+      if (safeText) {
+        parts.push({ id: 'p0', type: 'text', text: safeText });
+      }
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i]!;
+        parts.push({
+          id: `img_${i}`,
+          type: 'image',
+          imageUrl: f.dataUrl,
+          mime: f.mime,
+          fileName: f.name,
+        });
+      }
 
       const optimistic: SessionMessage = {
         id: `local_${Date.now()}`,
         sessionId: session.id,
         role: 'user',
         createdAt: new Date().toISOString(),
-        parts: [{ id: 'p0', type: 'text', text }],
+        parts,
       };
       pendingOptimisticRef.current = [
         ...pendingOptimisticRef.current,
-        { msg: optimistic, text, sentAt: Date.now() },
+        { msg: optimistic, text: safeText || 'See attached image.', sentAt: Date.now() },
       ];
+      forceScrollNextRef.current = true;
       setMessages((prev) => [...prev, optimistic]);
 
       try {
-        await api.sendPrompt(session.id, text, session.model || undefined);
+        await api.sendPrompt(
+          session.id,
+          safeText,
+          session.model || undefined,
+          files.map(({ name, mime, dataUrl }) => ({ name, mime, dataUrl }))
+        );
         setTimeout(() => void loadMessages(), 700);
       } catch (err) {
-        // Remove failed optimistic bubble and restore prompt so user never loses text
+        // Remove failed optimistic bubble and restore prompt/attachments so user never loses content
         pendingOptimisticRef.current = pendingOptimisticRef.current.filter(
           (item) => item.msg.id !== optimistic.id
         );
         setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-        setPrompt((curr) => curr || text);
+        if (safeText) setPrompt((curr) => curr || safeText);
+        if (files.length > 0) setAttachments((curr) => (curr.length > 0 ? curr : files));
         setError((err as Error).message);
       } finally {
         setSending(false);
@@ -212,7 +300,7 @@ export function SessionPane({
     const [next, ...rest] = queuedMessages;
     if (!next) return;
     setQueuedMessages(rest);
-    void dispatchPromptNow(next.text);
+    void dispatchPromptNow(next.text, next.attachments);
   }, [session, sending, queuedMessages, dispatchPromptNow]);
 
   if (!session) {
@@ -226,15 +314,20 @@ export function SessionPane({
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = prompt.trim();
-    if (!text || sending) return;
+    if ((!text && attachments.length === 0) || sending) return;
+    const filesToSend = attachments;
     setPrompt('');
+    setAttachments([]);
 
     if (session.status === 'running') {
-      setQueuedMessages((prev) => [...prev, { id: `q_${Date.now()}`, text }]);
+      setQueuedMessages((prev) => [
+        ...prev,
+        { id: `q_${Date.now()}`, text, attachments: filesToSend },
+      ]);
       return;
     }
 
-    await dispatchPromptNow(text);
+    await dispatchPromptNow(text, filesToSend);
   };
 
   const handlePermission = async (permissionId: string, response: 'once' | 'always' | 'reject') => {
@@ -257,7 +350,7 @@ export function SessionPane({
   const isUltra = !session.model || session.model.includes('ultra') || session.model.includes('google-ai-plan') || session.providerTier === 'google_ai_ultra';
 
   return (
-    <div className="flex h-full flex-col bg-[#0d111a] text-slate-100">
+    <div className="flex h-full w-full min-w-0 max-w-full flex-col overflow-x-hidden bg-[#0d111a] text-slate-100">
       {/* Session Header — sleek single-bar on iPhone PWA, full toolbar on PC */}
       {isMobile ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/80 bg-[#101521] px-2 py-2">
@@ -471,8 +564,15 @@ export function SessionPane({
       )}
 
       {/* Messages Timeline */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6">
-        <div className="mx-auto max-w-3xl space-y-5">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+        }}
+        className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6"
+      >
+        <div className="mx-auto w-full min-w-0 max-w-3xl space-y-5">
         {messages.length === 0 ? (
           <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-800/90 bg-slate-900/50 p-5 text-center">
             <Sparkles className="mx-auto mb-2 h-6 w-6 text-purple-400" />
@@ -517,13 +617,13 @@ export function SessionPane({
             return (
             <div
               key={msg.id}
-              className={`group/msg flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              className={`group/msg flex min-w-0 max-w-full flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               <div
                 className={
                   msg.role === 'user'
-                    ? 'max-w-[85%] space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100 sm:max-w-[75%]'
-                    : 'w-full space-y-2.5 py-1 text-slate-200'
+                    ? 'min-w-0 max-w-[85%] space-y-2 break-words [overflow-wrap:anywhere] rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100 sm:max-w-[75%]'
+                    : 'w-full min-w-0 max-w-full space-y-2.5 py-1 text-slate-200'
                 }
               >
                 {segments.map((seg) => {
@@ -583,6 +683,24 @@ export function SessionPane({
                           </div>
                         )}
                       </div>
+                    );
+                  }
+
+                  if (part.type === 'image' && part.imageUrl) {
+                    return (
+                      <a
+                        key={part.id}
+                        href={part.imageUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block"
+                      >
+                        <img
+                          src={part.imageUrl}
+                          alt={part.fileName || 'Attached image'}
+                          className="max-h-64 max-w-full rounded-xl border border-slate-700/70 bg-black/30 object-contain"
+                        />
+                      </a>
                     );
                   }
 
@@ -659,6 +777,9 @@ export function SessionPane({
         onSend={() => void handleSend()}
         onAbort={() => void api.abortSession(session.id)}
         onQuickAttach={() => setLinkModalOpen(true)}
+        attachments={attachments}
+        onAddAttachments={(items) => setAttachments((prev) => [...prev, ...items])}
+        onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
         models={allModels}
         selectedModel={session.model || ''}
         onSelectModel={async (modelId) => {
@@ -667,7 +788,11 @@ export function SessionPane({
         }}
         running={session.status === 'running'}
         sending={sending}
-        queuedMessages={queuedMessages}
+        queuedMessages={queuedMessages.map((q) => ({
+          id: q.id,
+          text: q.text,
+          attachmentCount: q.attachments.length,
+        }))}
         onCancelQueued={(id) =>
           setQueuedMessages((prev) => prev.filter((item) => item.id !== id))
         }

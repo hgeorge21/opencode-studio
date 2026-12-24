@@ -4,15 +4,17 @@ import {
   CreateFolderInputSchema,
   CreateSessionInputSchema,
   CreateSessionLinkInputSchema,
+  PromptAttachmentSchema,
   PushSubscriptionInputSchema,
   UpdateFolderInputSchema,
   UpdateSessionInputSchema,
 } from '@opencode-studio/shared';
 import type { StudioServices } from '../app.ts';
 import { parseGitHubUrl } from '../github/service.ts';
+import { isDefaultSessionTitle } from '../opencode/manager.ts';
 
 export function registerCoreRoutes(app: Hono, services: StudioServices): void {
-  const { repo, events, opencodeManager, github, push } = services;
+  const { repo, events, opencodeManager, sshManager, github, push } = services;
 
   // --- Health & Auth Identity ---
   app.get('/api/health', (c) => {
@@ -118,6 +120,24 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
 
     const client = opencodeManager.getClient(body.hostId);
     const workspace = body.workspacePath || host.defaultWorkspace || undefined;
+    let resolvedBranch: string | null = null;
+
+    if (workspace && body.gitBranch) {
+      try {
+        resolvedBranch = await sshManager.checkoutGitBranch(
+          body.hostId,
+          workspace,
+          body.gitBranch,
+          Boolean(body.createBranch)
+        );
+      } catch (err) {
+        return c.json({ error: (err as Error).message }, 400);
+      }
+    } else if (workspace) {
+      const gitInfo = await sshManager.listGitBranches(body.hostId, workspace).catch(() => null);
+      resolvedBranch = gitInfo?.currentBranch ?? null;
+    }
+
     let opencodeSessionId: string;
     let title = body.title || 'New Session';
 
@@ -127,6 +147,9 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
         const created = await client.createSession(remoteTitle, workspace);
         opencodeSessionId = created.id;
         title = created.title || title;
+        if (body.model) {
+          await client.switchModel(opencodeSessionId, body.model, workspace).catch(() => {});
+        }
       } catch {
         opencodeSessionId = `offline_${Date.now()}`;
       }
@@ -140,6 +163,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       folderId: body.folderId ?? null,
       title,
       workspacePath: workspace ?? null,
+      gitBranch: resolvedBranch,
       model: body.model ?? null,
     });
 
@@ -155,6 +179,14 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const body = UpdateSessionInputSchema.parse(await c.req.json());
     const session = repo.updateSession(id, body);
     if (!session) return c.json({ error: 'Session not found' }, 404);
+    if (body.model && !session.opencodeSessionId.startsWith('offline_')) {
+      const client = opencodeManager.getClient(session.hostId);
+      if (client) {
+        await client
+          .switchModel(session.opencodeSessionId, body.model, session.workspacePath ?? undefined)
+          .catch(() => {});
+      }
+    }
     events.publish('session.changed', session);
     return c.json({ session });
   });
@@ -209,9 +241,27 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
   app.post('/api/sessions/:id/prompt', async (c) => {
     const session = repo.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'Session not found' }, 404);
-    const body = (await c.req.json()) as { text?: string; model?: string };
+    const body = (await c.req.json()) as {
+      text?: string;
+      model?: string;
+      files?: unknown[];
+    };
     const text = (body.text || '').trim();
-    if (!text) return c.json({ error: 'Prompt text is required' }, 400);
+    const files = Array.isArray(body.files)
+      ? body.files.map((f) => PromptAttachmentSchema.parse(f))
+      : [];
+    if (!text && files.length === 0) {
+      return c.json({ error: 'Prompt text or attachment is required' }, 400);
+    }
+    for (const f of files) {
+      if (!f.dataUrl.startsWith('data:')) {
+        return c.json({ error: 'Attachments must be base64 data URLs' }, 400);
+      }
+      // OpenCode v2 supports up to 20 MB per attachment (~27 MB base64)
+      if (f.dataUrl.length > 28 * 1024 * 1024) {
+        return c.json({ error: `Attachment "${f.name || 'image'}" exceeds 20 MB limit.` }, 413);
+      }
+    }
 
     const live = await opencodeManager.ensureLiveSession(session.id);
     if ('error' in live) {
@@ -221,14 +271,31 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const updated = repo.updateSessionRuntimeState(session.id, 'running');
     if (updated) events.publish('session.changed', updated);
 
+    let shouldAutoSummarize = false;
+    if (!session.titleLocked && isDefaultSessionTitle(session.title)) {
+      try {
+        const existingMsgs = await live.client.getMessages(
+          live.remoteSessionId,
+          session.workspacePath ?? undefined
+        );
+        shouldAutoSummarize = !existingMsgs.some((m) => m.role === 'user');
+      } catch {
+        shouldAutoSummarize = false;
+      }
+    }
+
     await live.client.sendPrompt(live.remoteSessionId, text, {
       model: body.model ?? session.model,
       directory: session.workspacePath ?? undefined,
       async: true,
+      files,
     });
 
-    if (!session.title || session.title === 'New Session' || session.title === 'Untitled Session') {
-      void opencodeManager.autoSummarizeTitle(session.id, text);
+    if (shouldAutoSummarize) {
+      void opencodeManager.autoSummarizeTitle(
+        session.id,
+        text || `Image: ${files[0]?.name || 'Screenshot'}`
+      );
     }
 
     return c.json({ ok: true });

@@ -49,6 +49,7 @@ export function runMigrations(db: SqlDatabase): void {
       opencode_session_id TEXT NOT NULL,
       folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
       title TEXT NOT NULL,
+      title_locked INTEGER NOT NULL DEFAULT 0,
       color_override TEXT,
       pinned INTEGER NOT NULL DEFAULT 0,
       archived INTEGER NOT NULL DEFAULT 0,
@@ -146,4 +147,14 @@ export function runMigrations(db: SqlDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_links_session ON session_links(session_meta_id);
     CREATE INDEX IF NOT EXISTS idx_runs_automation ON automation_runs(automation_id, started_at DESC);
   `);
+
+  // Safe migration for existing databases missing session_meta.title_locked
+  try {
+    db.exec(`ALTER TABLE session_meta ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0;`);
+    db.exec(
+      `UPDATE session_meta SET title_locked = 1 WHERE lower(trim(title)) NOT IN ('', 'new session', 'untitled session');`
+    );
+  } catch {
+    // Column already exists
+  }
 }

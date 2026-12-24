@@ -174,7 +174,7 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded-md border border-slate-700/70 bg-slate-900/90 px-1.5 py-0.5 font-mono text-[0.85em] text-cyan-300"
+          className="break-words [overflow-wrap:anywhere] rounded-md border border-slate-700/70 bg-slate-900/90 px-1.5 py-0.5 font-mono text-[0.85em] text-cyan-300"
         >
           {match[1].slice(1, -1)}
         </code>
@@ -187,7 +187,7 @@ function renderInline(text: string): React.ReactNode[] {
           href={match[4]}
           target="_blank"
           rel="noreferrer"
-          className="text-blue-400 underline decoration-blue-400/40 underline-offset-2 hover:text-blue-300"
+          className="break-words [overflow-wrap:anywhere] text-blue-400 underline decoration-blue-400/40 underline-offset-2 hover:text-blue-300"
         >
           {match[3]}
         </a>
@@ -242,7 +242,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-slate-800 bg-[#090d14] shadow-sm">
+    <div className="my-2.5 min-w-0 max-w-full overflow-hidden rounded-xl border border-slate-800 bg-[#090d14] shadow-sm">
       <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#101624] px-3 py-1.5 text-[11px] text-slate-400">
         <span className="font-mono uppercase tracking-wider text-slate-400">
           {lang || 'code'}
@@ -260,7 +260,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed text-slate-200">
+      <pre className="max-w-full overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed text-slate-200">
         <code>{code}</code>
       </pre>
     </div>
@@ -271,7 +271,7 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const blocks = parseBlocks(content);
 
   return (
-    <div className="space-y-2.5 text-[13.5px] leading-6 text-slate-200">
+    <div className="w-full min-w-0 max-w-full space-y-2.5 break-words [overflow-wrap:anywhere] text-[13.5px] leading-6 text-slate-200">
       {blocks.map((block, idx) => {
         if (block.type === 'code') {
           return <CodeBlock key={idx} lang={block.lang} code={block.code} />;
@@ -334,7 +334,7 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
         if (block.type === 'table') {
           return (
-            <div key={idx} className="my-2 overflow-x-auto rounded-xl border border-slate-800">
+            <div key={idx} className="my-2 min-w-0 max-w-full overflow-x-auto rounded-xl border border-slate-800">
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="bg-slate-900/90 text-slate-300">
                   <tr>

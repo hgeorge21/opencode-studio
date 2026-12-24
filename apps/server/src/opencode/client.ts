@@ -1,4 +1,13 @@
-import type { MessagePart, PendingQuestion, ProviderInfo, SessionMessage } from '@opencode-studio/shared';
+import type {
+  MessagePart,
+  PendingQuestion,
+  PromptAttachment,
+  ProviderInfo,
+  SessionMessage,
+  UsageModelStats,
+  UsageSummary,
+  UsageTokenBreakdown,
+} from '@opencode-studio/shared';
 
 export interface OpenCodeClientOptions {
   baseUrl: string;
@@ -135,10 +144,15 @@ export class OpenCodeHttpClient {
       const obj = item as Record<string, unknown>;
       const id = extractSessionId(obj);
       if (!id) continue;
+      const loc =
+        obj.location && typeof obj.location === 'object'
+          ? (obj.location as Record<string, unknown>)
+          : undefined;
+      const dir = loc?.directory ?? obj.directory;
       results.push({
         id,
         title: String(obj.title ?? 'Untitled Session'),
-        directory: obj.directory ? String(obj.directory) : undefined,
+        directory: dir ? String(dir) : undefined,
         time: obj.time as OpenCodeSessionSummary['time'],
       });
     }
@@ -146,11 +160,17 @@ export class OpenCodeHttpClient {
   }
 
   async createSession(title?: string, directory?: string): Promise<OpenCodeSessionSummary> {
-    const data = await this.request<Record<string, unknown>>(
+    const prefix = await this.ensurePrefix();
+    const body: Record<string, unknown> = {};
+    if (title) body.title = title;
+    if (prefix === '/api' && directory) {
+      body.location = { directory };
+    }
+    const data = await this.requestRaw<Record<string, unknown>>(
       'POST',
-      '/session',
-      title ? { title } : {},
-      directory
+      `${prefix}/session`,
+      body,
+      prefix === '/api' ? undefined : directory
     );
     const id = extractSessionId(data);
     if (!id) {
@@ -162,10 +182,15 @@ export class OpenCodeHttpClient {
       (data.session as Record<string, unknown> | undefined) ??
       (data.data as Record<string, unknown> | undefined) ??
       data;
+    const loc =
+      inner.location && typeof inner.location === 'object'
+        ? (inner.location as Record<string, unknown>)
+        : undefined;
+    const dir = loc?.directory ?? inner.directory;
     return {
       id,
       title: String(inner.title ?? title ?? 'New Session'),
-      directory: inner.directory ? String(inner.directory) : directory,
+      directory: dir ? String(dir) : directory,
     };
   }
 
@@ -187,10 +212,15 @@ export class OpenCodeHttpClient {
         data;
       const id = extractSessionId(inner);
       if (!id) return null;
+      const loc =
+        inner.location && typeof inner.location === 'object'
+          ? (inner.location as Record<string, unknown>)
+          : undefined;
+      const dir = loc?.directory ?? inner.directory;
       return {
         id,
         title: String(inner.title ?? ''),
-        directory: inner.directory ? String(inner.directory) : directory,
+        directory: dir ? String(dir) : directory,
       };
     } catch {
       return null;
@@ -226,33 +256,59 @@ export class OpenCodeHttpClient {
     return { messages: normalized, latestIsIdle };
   }
 
+  async switchModel(sessionId: string, model: string, directory?: string): Promise<void> {
+    const modelObj = parseModelRef(model);
+    if (!modelObj) return;
+    const prefix = await this.ensurePrefix();
+    if (prefix !== '/api') return;
+    const encoded = encodeURIComponent(sessionId);
+    const modelPayload: Record<string, string> = {
+      providerID: modelObj.providerID,
+      id: modelObj.id,
+    };
+    if (modelObj.variant) modelPayload.variant = modelObj.variant;
+    await this.requestRaw('POST', `/api/session/${encoded}/model`, { model: modelPayload }, directory);
+  }
+
   async sendPrompt(
     sessionId: string,
     text: string,
-    opts?: { model?: string | null; directory?: string; async?: boolean }
+    opts?: {
+      model?: string | null;
+      directory?: string;
+      async?: boolean;
+      files?: PromptAttachment[];
+    }
   ): Promise<unknown> {
-    const modelObj = (() => {
-      if (!opts?.model) return undefined;
-      const slash = opts.model.indexOf('/');
-      if (slash > 0) {
-        const providerID = opts.model.slice(0, slash);
-        const modelID = opts.model.slice(slash + 1);
-        return {
-          providerID,
-          modelID,
-          id: modelID,
-        };
-      }
-      return undefined;
-    })();
+    const modelObj = parseModelRef(opts?.model);
+    const attachments = (opts?.files ?? []).filter((f) => f.dataUrl?.startsWith('data:'));
+    const safeText = text.trim() || (attachments.length > 0 ? 'See attached image.' : '');
 
-    const v2Body: Record<string, unknown> = { text };
-    if (modelObj) v2Body.model = { providerID: modelObj.providerID, id: modelObj.id };
+    const v2Body: Record<string, unknown> = { text: safeText };
+    if (attachments.length > 0) {
+      v2Body.files = attachments.map((f) => ({
+        uri: f.dataUrl,
+        ...(f.name ? { name: f.name } : {}),
+      }));
+    }
 
-    const v1Body: Record<string, unknown> = { parts: [{ type: 'text', text }] };
+    const v1Parts: Record<string, unknown>[] = [];
+    if (safeText) v1Parts.push({ type: 'text', text: safeText });
+    for (const f of attachments) {
+      v1Parts.push({
+        type: 'file',
+        mime: f.mime,
+        url: f.dataUrl,
+        ...(f.name ? { filename: f.name } : {}),
+      });
+    }
+    const v1Body: Record<string, unknown> = { parts: v1Parts };
     if (modelObj) v1Body.model = { providerID: modelObj.providerID, modelID: modelObj.modelID };
 
     const prefix = await this.ensurePrefix();
+    if (prefix === '/api' && opts?.model && modelObj) {
+      await this.switchModel(sessionId, opts.model, opts.directory).catch(() => {});
+    }
     const encoded = encodeURIComponent(sessionId);
     const attempts: Array<{ ep: string; body: Record<string, unknown> }> =
       prefix === '/api'
@@ -627,6 +683,169 @@ export class OpenCodeHttpClient {
     });
   }
 
+  async getUsageStats(opts?: {
+    from?: number;
+    to?: number;
+    timezone?: string;
+  }): Promise<Omit<UsageSummary, 'hostId' | 'limits' | 'error'> | null> {
+    const prefix = await this.ensurePrefix();
+    if (prefix !== '/api') return null;
+
+    const params = new URLSearchParams({ tools: 'summary' });
+    if (opts?.from !== undefined && Number.isFinite(opts.from)) {
+      params.set('from', String(Math.floor(opts.from)));
+    }
+    if (opts?.to !== undefined && Number.isFinite(opts.to)) {
+      params.set('to', String(Math.floor(opts.to)));
+    }
+    if (opts?.timezone) {
+      params.set('timezone', opts.timezone);
+    }
+
+    const raw = await this.requestRaw<Record<string, unknown>>(
+      'GET',
+      `/api/experimental/session/stats?${params.toString()}`
+    );
+    const data =
+      raw && typeof raw === 'object' && raw.data && typeof raw.data === 'object'
+        ? (raw.data as Record<string, unknown>)
+        : raw;
+    if (!data || typeof data !== 'object') return null;
+
+    const parseTokens = (t: unknown): UsageTokenBreakdown => {
+      const obj = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>;
+      const cache = (obj.cache && typeof obj.cache === 'object' ? obj.cache : {}) as Record<
+        string,
+        unknown
+      >;
+      return {
+        input: Number(obj.input ?? 0),
+        output: Number(obj.output ?? 0),
+        reasoning: Number(obj.reasoning ?? 0),
+        cacheRead: Number(cache.read ?? obj.cacheRead ?? 0),
+        cacheWrite: Number(cache.write ?? obj.cacheWrite ?? 0),
+      };
+    };
+
+    const modelsRaw = Array.isArray(data.models) ? data.models : [];
+    const models: UsageModelStats[] = modelsRaw.map((entry) => {
+      const m = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      const ref = (m.model && typeof m.model === 'object' ? m.model : {}) as Record<
+        string,
+        unknown
+      >;
+      return {
+        providerId: String(ref.providerID ?? 'unknown'),
+        modelId: String(ref.id ?? 'unknown'),
+        variant: ref.variant ? String(ref.variant) : undefined,
+        steps: Number(m.steps ?? 0),
+        tokens: parseTokens(m.tokens),
+        cost: Number(m.cost ?? 0),
+      };
+    });
+
+    const toolsObj = (data.tools && typeof data.tools === 'object' ? data.tools : {}) as Record<
+      string,
+      unknown
+    >;
+    const totals = (
+      toolsObj.totals && typeof toolsObj.totals === 'object' ? toolsObj.totals : {}
+    ) as Record<string, unknown>;
+
+    const rangeObj =
+      data.range && typeof data.range === 'object'
+        ? (data.range as Record<string, unknown>)
+        : undefined;
+    const range =
+      rangeObj && Number.isFinite(Number(rangeObj.from)) && Number.isFinite(Number(rangeObj.to))
+        ? { from: Number(rangeObj.from), to: Number(rangeObj.to) }
+        : undefined;
+
+    const activityRaw = Array.isArray(data.activity) ? data.activity : [];
+    const activity = activityRaw
+      .map((a) => {
+        const obj = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>;
+        return { date: String(obj.date ?? ''), steps: Number(obj.steps ?? 0) };
+      })
+      .filter((a) => a.date);
+
+    return {
+      range,
+      sessions: Number(data.sessions ?? 0),
+      subagents: Number(data.subagents ?? 0),
+      prompts: Number(data.prompts ?? 0),
+      steps: Number(data.steps ?? 0),
+      activeDays: Number(data.activeDays ?? 0),
+      streak: Number(data.streak ?? 0),
+      cost: Number(data.cost ?? 0),
+      tokens: parseTokens(data.tokens),
+      tools: {
+        calls: Number(totals.calls ?? 0),
+        succeeded: Number(totals.succeeded ?? 0),
+        failed: Number(totals.failed ?? 0),
+        unfinished: Number(totals.unfinished ?? 0),
+      },
+      models,
+      activity,
+    };
+  }
+
+  async getUsageLimits(): Promise<UsageSummary['limits']> {
+    const prefix = await this.ensurePrefix();
+    if (prefix !== '/api') return null;
+
+    try {
+      const raw = await this.requestRaw<Record<string, unknown>>(
+        'GET',
+        '/api/experimental/usage/limits'
+      );
+      const data =
+        raw && typeof raw === 'object' && 'data' in raw
+          ? (raw.data as Record<string, unknown> | null)
+          : (raw as Record<string, unknown> | null);
+      if (!data || typeof data !== 'object') return null;
+
+      const ws =
+        data.workspace && typeof data.workspace === 'object'
+          ? (data.workspace as Record<string, unknown>)
+          : undefined;
+      const parseMeter = (m: unknown) => {
+        const obj = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+        return {
+          percent: Number(obj.percent ?? 0),
+          limited: Boolean(obj.limited),
+          resetsAt: Number(obj.resetsAt ?? 0),
+        };
+      };
+      const goRaw =
+        data.go && typeof data.go === 'object' ? (data.go as Record<string, unknown>) : undefined;
+      const budgetsRaw = Array.isArray(data.budgets) ? data.budgets : [];
+
+      return {
+        workspaceName: ws?.name ? String(ws.name) : undefined,
+        usageURL: ws?.usageURL ? String(ws.usageURL) : undefined,
+        go: goRaw
+          ? {
+              rolling: parseMeter(goRaw.rolling),
+              weekly: parseMeter(goRaw.weekly),
+              monthly: parseMeter(goRaw.monthly),
+            }
+          : undefined,
+        budgets: budgetsRaw.map((b) => {
+          const obj = (b && typeof b === 'object' ? b : {}) as Record<string, unknown>;
+          return {
+            id: String(obj.id ?? ''),
+            spent: Number(obj.spent ?? 0),
+            limit: Number(obj.limit ?? 0),
+            resetsAt: Number(obj.resetsAt ?? 0),
+          };
+        }),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Opens the OpenCode SSE event stream (`/api/event` or `/api/global/event` on v2; `/event` or `/global/event` on v1).
    */
@@ -772,6 +991,21 @@ function parseFormQuestions(obj: Record<string, unknown>): PendingQuestion['ques
   return [];
 }
 
+function parseModelRef(
+  model?: string | null
+): { providerID: string; id: string; modelID: string; variant?: string } | undefined {
+  if (!model) return undefined;
+  const hash = model.indexOf('#');
+  const base = hash > 0 ? model.slice(0, hash) : model;
+  const variant = hash > 0 ? model.slice(hash + 1) : undefined;
+  const slash = base.indexOf('/');
+  if (slash <= 0) return undefined;
+  const providerID = base.slice(0, slash);
+  const id = base.slice(slash + 1);
+  if (!providerID || !id) return undefined;
+  return variant ? { providerID, id, modelID: id, variant } : { providerID, id, modelID: id };
+}
+
 function unwrapArray(raw: unknown, keys: string[]): unknown[] {
   if (Array.isArray(raw)) return raw;
   if (raw && typeof raw === 'object') {
@@ -883,6 +1117,23 @@ export function normalizeOpenCodeMessage(
       continue;
     }
 
+    if (pType === 'image' || pType === 'file') {
+      const mime = String(p.mime ?? p.mimeType ?? '');
+      const urlVal = typeof p.url === 'string' ? p.url : typeof p.imageUrl === 'string' ? p.imageUrl : '';
+      const rawData = typeof p.data === 'string' ? p.data : '';
+      if (mime.startsWith('image/') && (urlVal || rawData)) {
+        const imageUrl = urlVal || (rawData.startsWith('data:') ? rawData : `data:${mime};base64,${rawData}`);
+        parts.push({
+          id,
+          type: 'image',
+          imageUrl,
+          mime,
+          fileName: p.filename ? String(p.filename) : p.name ? String(p.name) : undefined,
+        });
+      }
+      continue;
+    }
+
     if (pType !== 'text') continue;
 
     const rawText = String(p.text ?? p.content ?? '');
@@ -891,6 +1142,33 @@ export function normalizeOpenCodeMessage(
       .trim();
     if (cleanedText) {
       parts.push({ id, type: 'text', text: cleanedText });
+    }
+  }
+
+  // OpenCode v2 stores user prompt attachments on entry.files / info.files
+  const attachedFiles = Array.isArray(entry.files)
+    ? (entry.files as Record<string, unknown>[])
+    : Array.isArray(info.files)
+      ? (info.files as Record<string, unknown>[])
+      : [];
+  for (let idx = 0; idx < attachedFiles.length; idx += 1) {
+    const f = attachedFiles[idx]!;
+    const mime = String(f.mime ?? '');
+    const rawData = typeof f.data === 'string' ? f.data : '';
+    const rawUri = typeof f.uri === 'string' ? f.uri : '';
+    if (mime.startsWith('image/') && (rawData || rawUri.startsWith('data:'))) {
+      const imageUrl = rawUri.startsWith('data:')
+        ? rawUri
+        : rawData.startsWith('data:')
+          ? rawData
+          : `data:${mime};base64,${rawData}`;
+      parts.push({
+        id: `file_${idx}`,
+        type: 'image',
+        imageUrl,
+        mime,
+        fileName: f.name ? String(f.name) : undefined,
+      });
     }
   }
 

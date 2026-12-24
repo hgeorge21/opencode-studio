@@ -1,5 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, Mic, MicOff, Plus, Shield, Square } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ImagePlus,
+  Mic,
+  MicOff,
+  Plus,
+  Shield,
+  Square,
+  X,
+} from 'lucide-react';
+import type { PromptAttachment } from '@opencode-studio/shared';
+
+export interface ComposerAttachment extends PromptAttachment {
+  id: string;
+}
 
 export interface ComposerModelOption {
   id: string;
@@ -13,15 +29,44 @@ interface PromptComposerProps {
   onSend: () => void;
   onAbort: () => void;
   onQuickAttach?: () => void;
+  attachments?: ComposerAttachment[];
+  onAddAttachments?: (items: ComposerAttachment[]) => void;
+  onRemoveAttachment?: (id: string) => void;
   models: ComposerModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string | null) => void;
   running: boolean;
   sending: boolean;
-  queuedMessages?: Array<{ id: string; text: string }>;
+  queuedMessages?: Array<{ id: string; text: string; attachmentCount?: number }>;
   onCancelQueued?: (id: string) => void;
   isMobile?: boolean;
   error?: string | null;
+}
+
+function readImageFile(file: File, index: number): Promise<ComposerAttachment | null> {
+  return new Promise((resolve) => {
+    if (!file.type.startsWith('image/')) {
+      resolve(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl.startsWith('data:')) {
+        resolve(null);
+        return;
+      }
+      const ext = file.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+      resolve({
+        id: `img_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name || `pasted-image.${ext}`,
+        mime: file.type,
+        dataUrl,
+      });
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
 }
 
 function GeminiStarIcon() {
@@ -48,6 +93,9 @@ export function PromptComposer({
   onSend,
   onAbort,
   onQuickAttach,
+  attachments = [],
+  onAddAttachments,
+  onRemoveAttachment,
   models,
   selectedModel,
   onSelectModel,
@@ -59,10 +107,46 @@ export function PromptComposer({
   error,
 }: PromptComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [autoMode, setAutoMode] = useState<'Auto' | 'Ask'>('Auto');
   const [listening, setListening] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [draggingImages, setDraggingImages] = useState(false);
+
+  const ingestImageFiles = async (files: File[]) => {
+    if (!onAddAttachments || files.length === 0) return;
+    const results = await Promise.all(files.map((f, idx) => readImageFile(f, idx)));
+    const valid = results.filter((x): x is ComposerAttachment => x !== null);
+    if (valid.length > 0) {
+      onAddAttachments(valid);
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onAddAttachments) return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(dt.items || [])) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length === 0 && dt.files?.length) {
+      for (const f of Array.from(dt.files)) {
+        if (f.type.startsWith('image/')) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      const hasPlainText = Boolean(dt.getData('text/plain'));
+      if (!hasPlainText) {
+        e.preventDefault();
+      }
+      void ingestImageFiles(imageFiles);
+    }
+  };
 
   // Deduplicate models and group by provider
   const groupedModels = useMemo(() => {
@@ -138,7 +222,7 @@ export function PromptComposer({
 
   return (
     <div className="shrink-0 bg-gradient-to-t from-[#0b0e14] via-[#0b0e14]/95 to-transparent px-3 pb-2.5 pt-2 sm:px-6 sm:pb-4">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-[800px]">
         {error && <p className="mb-1.5 px-2 text-xs text-rose-400">{error}</p>}
 
         {queuedMessages.length > 0 && (
@@ -149,7 +233,9 @@ export function PromptComposer({
                 className="flex items-center justify-between gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-200"
               >
                 <span className="truncate">
-                  <strong className="font-medium text-blue-300">Queued:</strong> {q.text}
+                  <strong className="font-medium text-blue-300">Queued:</strong>{' '}
+                  {q.text || (q.attachmentCount ? `[${q.attachmentCount} image${q.attachmentCount > 1 ? 's' : ''}]` : '')}
+                  {q.text && q.attachmentCount ? ` (+${q.attachmentCount} img)` : ''}
                 </span>
                 {onCancelQueued && (
                   <button
@@ -171,10 +257,60 @@ export function PromptComposer({
             e.preventDefault();
             onSend();
           }}
-          className="relative rounded-[22px] border border-slate-700/70 bg-[#151821] shadow-[0_8px_30px_rgba(0,0,0,0.45)] transition-colors focus-within:border-slate-500/80"
+          onDragOver={(e) => {
+            if (!onAddAttachments) return;
+            if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+              e.preventDefault();
+              setDraggingImages(true);
+            }
+          }}
+          onDragLeave={() => setDraggingImages(false)}
+          onDrop={(e) => {
+            setDraggingImages(false);
+            if (!onAddAttachments) return;
+            const dropped = Array.from(e.dataTransfer.files || []).filter((f) =>
+              f.type.startsWith('image/')
+            );
+            if (dropped.length > 0) {
+              e.preventDefault();
+              void ingestImageFiles(dropped);
+            }
+          }}
+          className={`relative rounded-[22px] border bg-[#151821] shadow-[0_8px_30px_rgba(0,0,0,0.45)] transition-colors focus-within:border-slate-500/80 ${
+            draggingImages ? 'border-blue-400 ring-2 ring-blue-500/30' : 'border-slate-700/70'
+          }`}
         >
           {/* Subtle top frost/glow highlight */}
           <div className="pointer-events-none absolute inset-x-4 top-0 h-[1px] bg-gradient-to-r from-transparent via-slate-300/35 to-transparent" />
+
+          {/* Pasted / Attached Image Thumbnails */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-4 pt-3">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="group relative h-16 w-16 overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900"
+                  title={att.name || 'Image attachment'}
+                >
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name || 'Attachment'}
+                    className="h-full w-full object-cover"
+                  />
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      title="Remove image"
+                      onClick={() => onRemoveAttachment(att.id)}
+                      className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-slate-200 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Textarea */}
           <div className="px-4 pb-1 pt-3">
@@ -182,6 +318,7 @@ export function PromptComposer({
               ref={textareaRef}
               rows={1}
               value={value}
+              onPaste={handlePaste}
               onChange={(e) => {
                 onChange(e.target.value);
                 e.target.style.height = 'auto';
@@ -194,15 +331,35 @@ export function PromptComposer({
                   if (textareaRef.current) textareaRef.current.style.height = 'auto';
                 }
               }}
-              placeholder={running ? 'Queue a follow-up message...' : 'Ask OpenCode anything...'}
+              placeholder={
+                running
+                  ? 'Queue a follow-up message or paste an image...'
+                  : 'Ask OpenCode anything or paste an image...'
+              }
               className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-6 text-slate-100 placeholder-slate-500 outline-none sm:text-[14px]"
             />
           </div>
 
+          {/* Hidden image file picker (useful on iPhone PWA & desktop) */}
+          {onAddAttachments && (
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const picked = Array.from(e.target.files || []);
+                if (picked.length > 0) void ingestImageFiles(picked);
+                e.target.value = '';
+              }}
+            />
+          )}
+
           {/* Integrated Bottom Controls Row */}
           <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-            {/* Left: + attach & upward custom model selector popover */}
-            <div className="flex min-w-0 items-center gap-1.5">
+            {/* Left: + attach, image picker & upward custom model selector popover */}
+            <div className="flex min-w-0 items-center gap-1">
               {onQuickAttach && (
                 <button
                   type="button"
@@ -214,11 +371,22 @@ export function PromptComposer({
                 </button>
               )}
 
-              <div ref={menuRef} className="relative">
+              {onAddAttachments && (
+                <button
+                  type="button"
+                  title="Attach image (or paste with Ctrl+V)"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                </button>
+              )}
+
+              <div ref={menuRef} className="relative min-w-0">
                 <button
                   type="button"
                   onClick={() => setMenuOpen((o) => !o)}
-                  className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800/90"
+                  className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800/90 sm:max-w-[220px]"
                 >
                   <GeminiStarIcon />
                   <span className="truncate">{selectedLabel}</span>
@@ -230,7 +398,7 @@ export function PromptComposer({
                 </button>
 
                 {menuOpen && (
-                  <div className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-64 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141925] p-1.5 shadow-2xl">
+                  <div className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141925] p-1.5 shadow-2xl">
                     <button
                       type="button"
                       onClick={() => {
@@ -317,7 +485,7 @@ export function PromptComposer({
               )}
               <button
                 type="submit"
-                disabled={!value.trim() || sending}
+                disabled={(!value.trim() && attachments.length === 0) || sending}
                 title={running ? 'Queue message to send next' : 'Send prompt'}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-[#3b82f6] text-white shadow-md transition hover:bg-blue-400 disabled:bg-slate-700 disabled:text-slate-400"
               >

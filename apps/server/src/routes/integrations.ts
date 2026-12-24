@@ -65,16 +65,44 @@ export function registerIntegrationRoutes(app: Hono, services: StudioServices): 
 
   app.get('/api/hosts/:id/browse', async (c) => {
     try {
-      const entries = await sshManager.browseRemoteDirectory(c.req.param('id'), c.req.query('path'));
-      return c.json({ entries });
+      const res = await sshManager.browseRemoteDirectoryWithPath(c.req.param('id'), c.req.query('path'));
+      return c.json(res);
     } catch (err) {
-      return c.json({ error: (err as Error).message, entries: [] }, 500);
+      return c.json({ error: (err as Error).message, path: c.req.query('path') || '', entries: [] }, 500);
+    }
+  });
+
+  app.get('/api/hosts/:id/branches', async (c) => {
+    const dir = c.req.query('path') || '';
+    if (!dir.trim()) {
+      return c.json({ isGitRepo: false, currentBranch: null, branches: [] });
+    }
+    try {
+      const res = await sshManager.listGitBranches(c.req.param('id'), dir);
+      return c.json(res);
+    } catch (err) {
+      return c.json({ isGitRepo: false, currentBranch: null, branches: [], error: (err as Error).message }, 500);
     }
   });
 
   app.get('/api/hosts/:id/providers', async (c) => {
     const providers = await opencodeManager.getProviders(c.req.param('id'));
     return c.json({ providers });
+  });
+
+  app.get('/api/hosts/:id/usage', async (c) => {
+    const hostId = c.req.param('id');
+    const fromParam = c.req.query('from');
+    const toParam = c.req.query('to');
+    const timezone = c.req.query('timezone') || undefined;
+    const from = fromParam ? Number(fromParam) : undefined;
+    const to = toParam ? Number(toParam) : undefined;
+    const usage = await opencodeManager.getUsage(hostId, {
+      from: Number.isFinite(from) ? from : undefined,
+      to: Number.isFinite(to) ? to : undefined,
+      timezone,
+    });
+    return c.json({ usage });
   });
 
   // --- GitHub Settings & Search ---

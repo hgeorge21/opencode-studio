@@ -32,6 +32,7 @@ import { useStudio } from '../../store/studio.tsx';
 import { PrIssueBadges } from '../github/PrIssueBadges.tsx';
 import { FolderModal } from './FolderModal.tsx';
 import { MoveFolderSheet } from './MoveFolderSheet.tsx';
+import { NewSessionModal } from './NewSessionModal.tsx';
 
 type SmartFilter = 'all' | 'running' | 'approval' | 'pinned' | 'prs' | 'archived';
 
@@ -56,6 +57,8 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
   const [editingFolder, setEditingFolder] = useState<Folder | null>(null);
   const [defaultParentId, setDefaultParentId] = useState<string | null>(null);
   const [movingSession, setMovingSession] = useState<SessionMeta | null>(null);
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [newSessionFolderId, setNewSessionFolderId] = useState<string | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -125,16 +128,9 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
     return map;
   }, [filteredSessions]);
 
-  const handleCreateSession = async (folderId: string | null = null) => {
-    const folder = folderId ? folders.find((f) => f.id === folderId) : null;
-    const { session } = await api.createSession({
-      hostId: folder?.defaultHostId || 'local',
-      folderId,
-      model: folder?.defaultModel || undefined,
-      title: 'New Session',
-    });
-    await refreshFoldersAndSessions();
-    onOpenSession(session);
+  const handleCreateSession = (folderId: string | null = null) => {
+    setNewSessionFolderId(folderId);
+    setNewSessionOpen(true);
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -238,7 +234,7 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
       </div>
 
       {/* Nested Color-Coded Folder Tree (or flat Archived list) */}
-      <div className="flex-1 overflow-y-auto px-2 py-2">
+      <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-2 py-2">
         {filter === 'archived' ? (
           <div className="space-y-1">
             {filteredSessions.length === 0 ? (
@@ -342,6 +338,13 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
       />
 
       <MoveFolderSheet session={movingSession} onClose={() => setMovingSession(null)} />
+
+      <NewSessionModal
+        open={newSessionOpen}
+        defaultFolderId={newSessionFolderId}
+        onClose={() => setNewSessionOpen(false)}
+        onCreated={onOpenSession}
+      />
     </div>
   );
 }

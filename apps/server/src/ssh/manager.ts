@@ -1,6 +1,8 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Host } from '@opencode-studio/shared';
@@ -260,31 +262,62 @@ export class SshHostManager {
   }
 
   async browseRemoteDirectory(hostId: string, dirPath?: string): Promise<RemoteDirectoryEntry[]> {
+    const res = await this.browseRemoteDirectoryWithPath(hostId, dirPath);
+    return res.entries;
+  }
+
+  async browseRemoteDirectoryWithPath(
+    hostId: string,
+    dirPath?: string
+  ): Promise<{ path: string; entries: RemoteDirectoryEntry[] }> {
     const host = this.repo.getHost(hostId);
     if (!host) throw new Error(`Host ${hostId} not found`);
     const target = dirPath?.trim() || '$HOME';
 
-    if (host.kind === 'local' && process.platform === 'win32') {
-      const resolved = target === '$HOME' ? process.env.USERPROFILE || 'C:\\' : target;
-      const fs = await import('node:fs');
-      const entries = fs.readdirSync(resolved, { withFileTypes: true });
-      return entries
-        .filter((e) => !e.name.startsWith('.'))
-        .slice(0, 100)
-        .map((e) => {
-          const full = path.join(resolved, e.name);
-          const isDir = e.isDirectory();
-          return {
-            name: e.name,
-            path: full,
-            isDir,
-            isGitRepo: isDir && fs.existsSync(path.join(full, '.git')),
-          };
+    if (host.kind === 'local') {
+      const home = os.homedir();
+      const expanded =
+        target === '$HOME' || target === '~'
+          ? home
+          : target.startsWith('~/')
+            ? path.join(home, target.slice(2))
+            : target;
+      const resolved = path.resolve(expanded);
+      const dirents = fs.readdirSync(resolved, { withFileTypes: true });
+      const entries: RemoteDirectoryEntry[] = [];
+      for (const e of dirents) {
+        if (e.name.startsWith('.')) continue;
+        const full = path.join(resolved, e.name);
+        let isDir = e.isDirectory();
+        if (!isDir && e.isSymbolicLink()) {
+          try {
+            isDir = fs.statSync(full).isDirectory();
+          } catch {
+            isDir = false;
+          }
+        }
+        entries.push({
+          name: e.name,
+          path: full,
+          isDir,
+          isGitRepo: isDir && fs.existsSync(path.join(full, '.git')),
         });
+      }
+      entries.sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        if (a.isGitRepo !== b.isGitRepo) return a.isGitRepo ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+      return { path: resolved, entries: entries.slice(0, 200) };
     }
 
-    const escaped = target === '$HOME' ? '"$HOME"' : `'${target.replace(/'/g, `'\\''`)}'`;
-    const cmd = `cd ${escaped} && pwd && ls -1Ap | head -n 120 | while IFS= read -r f; do
+    const escaped =
+      target === '$HOME' || target === '~'
+        ? '"$HOME"'
+        : target.startsWith('~/')
+          ? `"$HOME/${target.slice(2).replace(/"/g, '\\"')}"`
+          : `'${target.replace(/'/g, `'\\''`)}'`;
+    const cmd = `cd ${escaped} && pwd && ls -1p | head -n 200 | while IFS= read -r f; do
       name="\${f%/}"
       case "$f" in
         */)
@@ -297,7 +330,7 @@ export class SshHostManager {
     const { stdout } = await this.execRemote(host, cmd, 10_000);
     const lines = stdout.split(/\r?\n/).filter(Boolean);
     const base = lines.shift() || target;
-    return lines
+    const entries = lines
       .map((line) => {
         const [kind, name] = line.split('|');
         if (!name || name.startsWith('.')) return null;
@@ -308,7 +341,165 @@ export class SshHostManager {
           isGitRepo: kind === 'GIT',
         };
       })
-      .filter((x): x is RemoteDirectoryEntry => x !== null);
+      .filter((x): x is RemoteDirectoryEntry => x !== null)
+      .sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        if (a.isGitRepo !== b.isGitRepo) return a.isGitRepo ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+    return { path: base, entries };
+  }
+
+  async listGitBranches(
+    hostId: string,
+    dirPath: string
+  ): Promise<{ isGitRepo: boolean; currentBranch: string | null; branches: string[] }> {
+    const host = this.repo.getHost(hostId);
+    if (!host) throw new Error(`Host ${hostId} not found`);
+    const target = dirPath?.trim();
+    if (!target) return { isGitRepo: false, currentBranch: null, branches: [] };
+
+    const parseBranchOutput = (currentRaw: string, refsRaw: string) => {
+      const current = currentRaw.trim();
+      const currentBranch = current && current !== 'HEAD' ? current : null;
+      const seen = new Set<string>();
+      const ordered: string[] = [];
+      if (currentBranch) {
+        seen.add(currentBranch);
+        ordered.push(currentBranch);
+      }
+      for (const line of refsRaw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed === 'origin' || trimmed.endsWith('/HEAD')) continue;
+        const normalized = trimmed.startsWith('origin/') ? trimmed.slice('origin/'.length) : trimmed;
+        if (!normalized || normalized === 'HEAD' || seen.has(normalized)) continue;
+        seen.add(normalized);
+        ordered.push(normalized);
+      }
+      return { isGitRepo: true, currentBranch, branches: ordered };
+    };
+
+    if (host.kind === 'local') {
+      const home = os.homedir();
+      const expanded =
+        target === '$HOME' || target === '~'
+          ? home
+          : target.startsWith('~/')
+            ? path.join(home, target.slice(2))
+            : target;
+      const resolved = path.resolve(expanded);
+      try {
+        const { stdout: inside } = await execFileAsync(
+          'git',
+          ['-C', resolved, 'rev-parse', '--is-inside-work-tree'],
+          { timeout: 5000 }
+        );
+        if (inside.trim() !== 'true') {
+          return { isGitRepo: false, currentBranch: null, branches: [] };
+        }
+        const [{ stdout: curr }, { stdout: refs }] = await Promise.all([
+          execFileAsync('git', ['-C', resolved, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+            timeout: 5000,
+          }).catch(() => ({ stdout: '' })),
+          execFileAsync(
+            'git',
+            [
+              '-C',
+              resolved,
+              'for-each-ref',
+              '--sort=-committerdate',
+              '--format=%(refname:short)',
+              'refs/heads',
+              'refs/remotes/origin',
+            ],
+            { timeout: 5000 }
+          ).catch(() => ({ stdout: '' })),
+        ]);
+        return parseBranchOutput(curr, refs);
+      } catch {
+        return { isGitRepo: false, currentBranch: null, branches: [] };
+      }
+    }
+
+    const escaped =
+      target === '$HOME' || target === '~'
+        ? '"$HOME"'
+        : target.startsWith('~/')
+          ? `"$HOME/${target.slice(2).replace(/"/g, '\\"')}"`
+          : `'${target.replace(/'/g, `'\\''`)}'`;
+    const cmd = `cd ${escaped} && git rev-parse --is-inside-work-tree 2>/dev/null && echo "__CUR__" && git rev-parse --abbrev-ref HEAD 2>/dev/null && echo "__REFS__" && git for-each-ref --sort=-committerdate --format='%(refname:short)' refs/heads refs/remotes/origin 2>/dev/null`;
+    try {
+      const { stdout } = await this.execRemote(host, cmd, 10_000);
+      if (!stdout.includes('true')) {
+        return { isGitRepo: false, currentBranch: null, branches: [] };
+      }
+      const afterCur = stdout.split('__CUR__')[1] ?? '';
+      const [currPart = '', refsPart = ''] = afterCur.split('__REFS__');
+      return parseBranchOutput(currPart, refsPart);
+    } catch {
+      return { isGitRepo: false, currentBranch: null, branches: [] };
+    }
+  }
+
+  async checkoutGitBranch(
+    hostId: string,
+    dirPath: string,
+    branch: string,
+    create = false
+  ): Promise<string> {
+    const cleanBranch = branch.trim();
+    if (!cleanBranch || !/^[A-Za-z0-9._/-]+$/.test(cleanBranch) || cleanBranch.includes('..') || cleanBranch.startsWith('-')) {
+      throw new Error(`Invalid git branch name: "${branch}"`);
+    }
+    const host = this.repo.getHost(hostId);
+    if (!host) throw new Error(`Host ${hostId} not found`);
+
+    const info = await this.listGitBranches(hostId, dirPath);
+    if (!info.isGitRepo) {
+      throw new Error(`"${dirPath}" is not a git repository.`);
+    }
+    if (!create && info.currentBranch === cleanBranch) {
+      return cleanBranch;
+    }
+
+    if (host.kind === 'local') {
+      const home = os.homedir();
+      const expanded =
+        dirPath === '$HOME' || dirPath === '~'
+          ? home
+          : dirPath.startsWith('~/')
+            ? path.join(home, dirPath.slice(2))
+            : dirPath;
+      const resolved = path.resolve(expanded);
+      const args = create ? ['-C', resolved, 'checkout', '-b', cleanBranch] : ['-C', resolved, 'checkout', cleanBranch];
+      try {
+        await execFileAsync('git', args, { timeout: 10_000 });
+        return cleanBranch;
+      } catch (err) {
+        const stderr = (err as { stderr?: string }).stderr || (err as Error).message;
+        throw new Error(`Failed to ${create ? 'create' : 'switch to'} branch "${cleanBranch}": ${stderr.trim()}`);
+      }
+    }
+
+    const escapedDir =
+      dirPath === '$HOME' || dirPath === '~'
+        ? '"$HOME"'
+        : dirPath.startsWith('~/')
+          ? `"$HOME/${dirPath.slice(2).replace(/"/g, '\\"')}"`
+          : `'${dirPath.replace(/'/g, `'\\''`)}'`;
+    const escapedBranch = `'${cleanBranch.replace(/'/g, `'\\''`)}'`;
+    const cmd = create
+      ? `cd ${escapedDir} && git checkout -b ${escapedBranch}`
+      : `cd ${escapedDir} && git checkout ${escapedBranch}`;
+    try {
+      await this.execRemote(host, cmd, 10_000);
+      return cleanBranch;
+    } catch (err) {
+      const stderr = (err as { stderr?: string }).stderr || (err as Error).message;
+      throw new Error(
+        `Failed to ${create ? 'create' : 'switch to'} branch "${cleanBranch}": ${stderr.trim()}`
+      );
+    }
   }
 
   shutdown(): void {
