@@ -4,6 +4,7 @@ import {
   ArchiveRestore,
   Check,
   ChevronLeft,
+  Copy,
   FileDiff,
   FolderInput,
   Link2,
@@ -72,6 +73,7 @@ export function SessionPane({
   const [moveOpen, setMoveOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const loadMessages = useCallback(async () => {
@@ -504,15 +506,48 @@ export function SessionPane({
               }
             }
 
+            const userFullText =
+              msg.role === 'user'
+                ? msg.visibleParts
+                    .map((p) => p.text || '')
+                    .filter(Boolean)
+                    .join('\n')
+                : '';
+
             return (
             <div
               key={msg.id}
-              className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              className={`group/msg flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               <div
                 className={
                   msg.role === 'user'
-                    ? 'max-w-[85%] space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100 sm:max-w-[75%]'
+                    ? 'flex max-w-[90%] items-end gap-1.5 sm:max-w-[80%]'
+                    : 'w-full'
+                }
+              >
+                {msg.role === 'user' && userFullText && (
+                  <button
+                    type="button"
+                    title={copiedMsgId === msg.id ? 'Copied' : 'Copy message'}
+                    onClick={() => {
+                      void navigator.clipboard.writeText(userFullText);
+                      setCopiedMsgId(msg.id);
+                      setTimeout(() => setCopiedMsgId((prev) => (prev === msg.id ? null : prev)), 1600);
+                    }}
+                    className="mb-1 shrink-0 rounded-lg p-1.5 text-slate-500 opacity-0 transition hover:bg-slate-800 hover:text-slate-200 group-hover/msg:opacity-100 focus:opacity-100"
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+              <div
+                className={
+                  msg.role === 'user'
+                    ? 'space-y-2 rounded-2xl bg-blue-600/20 px-3.5 py-2 text-[13.5px] leading-6 text-slate-100'
                     : 'w-full space-y-2.5 py-1 text-slate-200'
                 }
               >
@@ -588,6 +623,7 @@ export function SessionPane({
                   );
                 })}
               </div>
+              </div>
               <span className="mt-1 px-1 text-[10px] text-slate-500">
                 {msg.role === 'user' ? 'You' : msg.model || 'OpenCode'} ·{' '}
                 {new Date(msg.createdAt).toLocaleTimeString([], {
@@ -603,13 +639,13 @@ export function SessionPane({
           <QuestionCard
             key={q.id}
             question={q}
-            onReply={async (requestId, answers) => {
-              await api.replyQuestion(session.id, requestId, answers);
+            onReply={async (requestId, payload) => {
+              await api.replyQuestion(session.id, requestId, payload);
               setPendingQuestions((prev) => prev.filter((item) => item.id !== requestId));
               setTimeout(() => void loadMessages(), 500);
             }}
-            onReject={async (requestId) => {
-              await api.rejectQuestion(session.id, requestId);
+            onReject={async (requestId, source) => {
+              await api.rejectQuestion(session.id, requestId, source);
               setPendingQuestions((prev) => prev.filter((item) => item.id !== requestId));
               setTimeout(() => void loadMessages(), 500);
             }}

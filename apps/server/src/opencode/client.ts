@@ -306,11 +306,39 @@ export class OpenCodeHttpClient {
   }
 
   async listPendingQuestions(sessionId: string, directory?: string): Promise<PendingQuestion[]> {
-    for (const ep of [
-      '/question',
-      `/session/${encodeURIComponent(sessionId)}/question`,
-      '/experimental/question',
-    ]) {
+    const encoded = encodeURIComponent(sessionId);
+
+    // 1. OpenCode v2.6+ Session Forms API: GET /api/session/{sessionID}/form
+    try {
+      const raw = await this.request<unknown>('GET', `/session/${encoded}/form`, undefined, directory);
+      const list = unwrapArray(raw, ['data', 'forms', 'items']);
+      const forms: PendingQuestion[] = [];
+      for (const item of list) {
+        const obj = item as Record<string, unknown>;
+        const status = String(obj.status ?? 'pending').toLowerCase();
+        if (status === 'replied' || status === 'cancelled' || status === 'canceled' || status === 'settled' || status === 'completed') {
+          continue;
+        }
+        const formId = String(obj.id ?? obj.formID ?? '');
+        if (!formId) continue;
+
+        const parsedQuestions = parseFormQuestions(obj);
+        if (parsedQuestions.length > 0) {
+          forms.push({
+            id: formId,
+            sessionId,
+            source: 'form',
+            questions: parsedQuestions,
+          });
+        }
+      }
+      if (forms.length > 0) return forms;
+    } catch {
+      // Fall through to legacy /question endpoints
+    }
+
+    // 2. Legacy / alternate Question endpoints
+    for (const ep of ['/question', `/session/${encoded}/question`, '/experimental/question']) {
       try {
         const raw = await this.request<unknown>('GET', ep, undefined, directory);
         const list = unwrapArray(raw, ['data', 'questions', 'items']);
@@ -320,27 +348,16 @@ export class OpenCodeHttpClient {
           const reqId = String(obj.id ?? obj.requestID ?? '');
           const sid = String(obj.sessionID ?? obj.sessionId ?? sessionId);
           if (!reqId || (sid && sid !== sessionId)) continue;
-          const qArr = Array.isArray(obj.questions)
-            ? (obj.questions as Record<string, unknown>[])
-            : [];
-          if (qArr.length === 0) continue;
+          const parsedQuestions = parseFormQuestions(obj);
+          if (parsedQuestions.length === 0) continue;
           out.push({
             id: reqId,
             sessionId: sid,
-            questions: qArr.map((q) => ({
-              header: q.header ? String(q.header) : undefined,
-              question: String(q.question ?? q.header ?? 'Choose an option'),
-              multiple: Boolean(q.multiple),
-              options: Array.isArray(q.options)
-                ? (q.options as Record<string, unknown>[]).map((o) => ({
-                    label: String(o.label ?? o.value ?? ''),
-                    description: o.description ? String(o.description) : undefined,
-                  }))
-                : [],
-            })),
+            source: 'question',
+            questions: parsedQuestions,
           });
         }
-        return out;
+        if (out.length > 0) return out;
       } catch {
         // Try next endpoint
       }
@@ -349,24 +366,61 @@ export class OpenCodeHttpClient {
   }
 
   async replyQuestion(
+    sessionId: string,
     requestId: string,
-    answers: string[][],
-    directory?: string
+    opts: {
+      source?: 'form' | 'question';
+      answers: string[][];
+      answerMap?: Record<string, unknown>;
+      directory?: string;
+    }
   ): Promise<void> {
-    const encoded = encodeURIComponent(requestId);
-    const payloads = [
-      { answers },
-      { answers: answers.map((a) => ({ answer: a.join(', ') })) },
-    ];
+    const encSes = encodeURIComponent(sessionId);
+    const encReq = encodeURIComponent(requestId);
+    const isForm = opts.source !== 'question';
+
+    const attempts: Array<{ ep: string; body: Record<string, unknown> }> = [];
+    if (isForm) {
+      if (opts.answerMap && Object.keys(opts.answerMap).length > 0) {
+        attempts.push({
+          ep: `/session/${encSes}/form/${encReq}/reply`,
+          body: { answer: opts.answerMap },
+        });
+      }
+      attempts.push(
+        {
+          ep: `/session/${encSes}/form/${encReq}/reply`,
+          body: { answers: opts.answers },
+        },
+        {
+          ep: `/session/${encSes}/form/${encReq}/reply`,
+          body: { answer: opts.answers.length === 1 ? opts.answers[0]?.[0] ?? '' : opts.answers },
+        }
+      );
+    }
+
+    attempts.push(
+      { ep: `/question/${encReq}/reply`, body: { answers: opts.answers } },
+      {
+        ep: `/question/${encReq}/reply`,
+        body: { answers: opts.answers.map((a) => ({ answer: a.join(', ') })) },
+      }
+    );
+
     let lastErr: unknown;
-    for (const body of payloads) {
+    for (const attempt of attempts) {
       try {
-        await this.request('POST', `/question/${encoded}/reply`, body, directory);
+        await this.request('POST', attempt.ep, attempt.body, opts.directory);
         return;
       } catch (err) {
         lastErr = err;
         const msg = (err as Error).message;
-        if (!msg.includes('(400)') && !msg.includes('InvalidRequestError')) {
+        if (
+          !msg.includes('(400)') &&
+          !msg.includes('(404)') &&
+          !msg.includes('InvalidRequestError') &&
+          !msg.includes('non-JSON')
+        ) {
           throw err;
         }
       }
@@ -374,8 +428,27 @@ export class OpenCodeHttpClient {
     throw lastErr;
   }
 
-  async rejectQuestion(requestId: string, directory?: string): Promise<void> {
-    await this.request('POST', `/question/${encodeURIComponent(requestId)}/reject`, {}, directory);
+  async rejectQuestion(
+    sessionId: string,
+    requestId: string,
+    opts?: { source?: 'form' | 'question'; directory?: string }
+  ): Promise<void> {
+    const encSes = encodeURIComponent(sessionId);
+    const encReq = encodeURIComponent(requestId);
+    if (opts?.source !== 'question') {
+      try {
+        await this.request(
+          'DELETE',
+          `/session/${encSes}/form/${encReq}?message=Dismissed`,
+          undefined,
+          opts?.directory
+        );
+        return;
+      } catch {
+        // Fallback to /question reject
+      }
+    }
+    await this.request('POST', `/question/${encReq}/reject`, {}, opts?.directory);
   }
 
   async getDiff(sessionId: string, directory?: string): Promise<Array<{ file: string; diff: string }>> {
@@ -624,6 +697,79 @@ export class OpenCodeHttpClient {
       }
     }
   }
+}
+
+function parseFormQuestions(obj: Record<string, unknown>): PendingQuestion['questions'] {
+  // Shape A: { questions: [{ header, question, multiple, options }] }
+  if (Array.isArray(obj.questions)) {
+    return (obj.questions as Record<string, unknown>[]).map((q, idx) => ({
+      key: String(q.id ?? q.key ?? q.name ?? `q_${idx}`),
+      header: q.header ? String(q.header) : undefined,
+      question: String(q.question ?? q.title ?? q.header ?? 'Choose an option'),
+      multiple: Boolean(q.multiple),
+      options: Array.isArray(q.options)
+        ? (q.options as Record<string, unknown>[]).map((o) => ({
+            label: String(o.label ?? o.value ?? o),
+            value: o.value !== undefined ? String(o.value) : String(o.label ?? o),
+            description: o.description ? String(o.description) : undefined,
+          }))
+        : [],
+    }));
+  }
+
+  // Shape B: { fields: [{ id/name, label, description, multiple, options }] }
+  if (Array.isArray(obj.fields)) {
+    return (obj.fields as Record<string, unknown>[]).map((f, idx) => ({
+      key: String(f.name ?? f.id ?? f.key ?? `field_${idx}`),
+      header: f.header ? String(f.header) : undefined,
+      question: String(f.label ?? f.title ?? f.question ?? f.name ?? 'Input required'),
+      multiple: Boolean(f.multiple || f.type === 'multiselect'),
+      options: Array.isArray(f.options)
+        ? (f.options as Array<Record<string, unknown> | string>).map((o) =>
+            typeof o === 'string'
+              ? { label: o, value: o }
+              : {
+                  label: String(o.label ?? o.value ?? ''),
+                  value: o.value !== undefined ? String(o.value) : String(o.label ?? ''),
+                  description: o.description ? String(o.description) : undefined,
+                }
+          )
+        : [],
+    }));
+  }
+
+  // Shape C: JSON Schema { schema: { properties: { [key]: { title, description, enum, oneOf } } } }
+  const schema = (obj.schema as Record<string, unknown> | undefined) ?? obj;
+  const props = schema.properties as Record<string, Record<string, unknown>> | undefined;
+  if (props && typeof props === 'object') {
+    return Object.entries(props).map(([key, prop]) => {
+      const enumVals = Array.isArray(prop.enum) ? (prop.enum as unknown[]) : [];
+      const oneOf = Array.isArray(prop.oneOf) ? (prop.oneOf as Record<string, unknown>[]) : [];
+      const items = prop.items as Record<string, unknown> | undefined;
+      const multiEnum = items && Array.isArray(items.enum) ? (items.enum as unknown[]) : [];
+      const options =
+        oneOf.length > 0
+          ? oneOf.map((o) => ({
+              label: String(o.title ?? o.const ?? ''),
+              value: String(o.const ?? o.title ?? ''),
+              description: o.description ? String(o.description) : undefined,
+            }))
+          : (enumVals.length > 0 ? enumVals : multiEnum).map((v) => ({
+              label: String(v),
+              value: String(v),
+            }));
+
+      return {
+        key,
+        header: obj.title ? String(obj.title) : undefined,
+        question: String(prop.title ?? prop.description ?? key),
+        multiple: prop.type === 'array',
+        options,
+      };
+    });
+  }
+
+  return [];
 }
 
 function unwrapArray(raw: unknown, keys: string[]): unknown[] {

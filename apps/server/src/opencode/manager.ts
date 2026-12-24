@@ -203,11 +203,20 @@ export class OpenCodeManager {
     const remoteSessions = await client.listSessions();
     for (const remote of remoteSessions) {
       if (remote.title === '__studio_title_summary__') continue;
+      const createdAt = remote.time?.created
+        ? new Date(remote.time.created).toISOString()
+        : undefined;
+      const lastActivityAt = remote.time?.updated
+        ? new Date(remote.time.updated).toISOString()
+        : createdAt;
       const meta = this.repo.upsertSession({
         hostId,
         opencodeSessionId: remote.id,
         title: remote.title || 'Untitled Session',
         workspacePath: remote.directory ?? null,
+        createdAt,
+        lastActivityAt,
+        preserveTimestamps: true,
       });
       this.events.publish('session.changed', meta);
     }

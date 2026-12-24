@@ -91,15 +91,30 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ response }),
     }),
-  replyQuestion: (sessionId: string, requestId: string, answers: string[][]) =>
-    apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reply`, {
-      method: 'POST',
-      body: JSON.stringify({ answers }),
-    }),
-  rejectQuestion: (sessionId: string, requestId: string) =>
-    apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reject`, {
-      method: 'POST',
-    }),
+  replyQuestion: (
+    sessionId: string,
+    requestId: string,
+    payload: {
+      source?: 'form' | 'question';
+      answers: string[][];
+      answerMap?: Record<string, unknown>;
+    }
+  ) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  rejectQuestion: (sessionId: string, requestId: string, source?: 'form' | 'question') =>
+    apiFetch<{ ok: boolean }>(
+      `/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ source }),
+      }
+    ),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diffs: Array<{ file: string; diff: string }> }>(`/api/sessions/${sessionId}/diff`),
 

@@ -115,6 +115,13 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
       list.push(s);
       map.set(s.folderId, list);
     }
+    // Sort each folder & Inbox newest-first by default (pinned sessions stay on top)
+    for (const list of map.values()) {
+      list.sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+    }
     return map;
   }, [filteredSessions]);
 

@@ -4,14 +4,22 @@ import type { PendingQuestion } from '@opencode-studio/shared';
 
 interface QuestionCardProps {
   question: PendingQuestion;
-  onReply: (requestId: string, answers: string[][]) => Promise<void>;
-  onReject: (requestId: string) => Promise<void>;
+  onReply: (
+    requestId: string,
+    payload: {
+      source?: 'form' | 'question';
+      answers: string[][];
+      answerMap?: Record<string, unknown>;
+    }
+  ) => Promise<void>;
+  onReject: (requestId: string, source?: 'form' | 'question') => Promise<void>;
 }
 
 export function QuestionCard({ question, onReply, onReject }: QuestionCardProps) {
   const [selected, setSelected] = useState<Record<number, string[]>>({});
   const [customText, setCustomText] = useState<Record<number, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const toggleOption = (qIdx: number, label: string, multiple?: boolean) => {
     setSelected((prev) => {
@@ -37,13 +45,32 @@ export function QuestionCard({ question, onReply, onReject }: QuestionCardProps)
   const handleSubmit = async () => {
     if (!canSubmit || submitting) return;
     setSubmitting(true);
+    setError(null);
     try {
       const answers = question.questions.map((_, idx) => {
         const picked = selected[idx] ?? [];
         const custom = (customText[idx] ?? '').trim();
         return custom ? [...picked, custom] : picked;
       });
-      await onReply(question.id, answers);
+      const answerMap: Record<string, unknown> = {};
+      question.questions.forEach((q, idx) => {
+        const key = q.key || `q_${idx}`;
+        const picked = selected[idx] ?? [];
+        const custom = (customText[idx] ?? '').trim();
+        const resolved = picked.map((label) => {
+          const opt = q.options.find((o) => o.label === label);
+          return opt?.value ?? label;
+        });
+        const combined = custom ? [...resolved, custom] : resolved;
+        answerMap[key] = q.multiple ? combined : combined[0] ?? '';
+      });
+      await onReply(question.id, {
+        source: question.source,
+        answers,
+        answerMap,
+      });
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
@@ -61,8 +88,11 @@ export function QuestionCard({ question, onReply, onReject }: QuestionCardProps)
           disabled={submitting}
           onClick={async () => {
             setSubmitting(true);
+            setError(null);
             try {
-              await onReject(question.id);
+              await onReject(question.id, question.source);
+            } catch (err) {
+              setError((err as Error).message);
             } finally {
               setSubmitting(false);
             }
@@ -135,6 +165,8 @@ export function QuestionCard({ question, onReply, onReject }: QuestionCardProps)
           );
         })}
       </div>
+
+      {error && <p className="mt-3 text-xs text-rose-400">{error}</p>}
 
       <div className="mt-4 flex justify-end">
         <button

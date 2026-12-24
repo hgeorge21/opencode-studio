@@ -303,8 +303,8 @@ export class StudioRepository {
   // --- Sessions ---
   listSessions(opts?: { includeArchived?: boolean }): SessionMeta[] {
     const sql = opts?.includeArchived
-      ? 'SELECT * FROM session_meta ORDER BY pinned DESC, sort_order ASC, last_activity_at DESC'
-      : 'SELECT * FROM session_meta WHERE archived = 0 ORDER BY pinned DESC, sort_order ASC, last_activity_at DESC';
+      ? 'SELECT * FROM session_meta ORDER BY pinned DESC, created_at DESC, last_activity_at DESC'
+      : 'SELECT * FROM session_meta WHERE archived = 0 ORDER BY pinned DESC, created_at DESC, last_activity_at DESC';
     const rows = this.db.prepare(sql).all() as Record<string, unknown>[];
     const linksBySession = this.groupLinksBySession();
     return rows.map((r) => this.mapSession(r, linksBySession.get(String(r.id)) ?? []));
@@ -337,6 +337,9 @@ export class StudioRepository {
     model?: string | null;
     providerTier?: SessionMeta['providerTier'];
     status?: SessionStatus;
+    createdAt?: string;
+    lastActivityAt?: string;
+    preserveTimestamps?: boolean;
   }): SessionMeta {
     const existing = this.getSessionByRemoteId(input.hostId, input.opencodeSessionId);
     const ts = nowIso();
@@ -348,7 +351,7 @@ export class StudioRepository {
             git_branch = COALESCE(?, git_branch),
             model = COALESCE(?, model),
             status = COALESCE(?, status),
-            last_activity_at = ?
+            last_activity_at = COALESCE(?, last_activity_at)
           WHERE id = ?`
         )
         .run(
@@ -356,13 +359,15 @@ export class StudioRepository {
           input.gitBranch ?? null,
           input.model ?? null,
           input.status ?? null,
-          ts,
+          input.preserveTimestamps ? input.lastActivityAt ?? null : input.lastActivityAt ?? ts,
           existing.id
         );
       return this.getSession(existing.id)!;
     }
 
     const id = newId('ses');
+    const createdAt = input.createdAt || ts;
+    const lastActivityAt = input.lastActivityAt || createdAt;
     this.db
       .prepare(
         `INSERT INTO session_meta (
@@ -381,8 +386,8 @@ export class StudioRepository {
         input.model ?? null,
         input.providerTier ?? 'google_ai_ultra',
         input.status ?? 'idle',
-        ts,
-        ts
+        lastActivityAt,
+        createdAt
       );
     return this.getSession(id)!;
   }

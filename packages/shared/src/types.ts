@@ -199,12 +199,14 @@ export const SessionMessageSchema = z.object({
 export type SessionMessage = z.infer<typeof SessionMessageSchema>;
 
 export const PendingQuestionItemSchema = z.object({
+  key: z.string().optional(),
   header: z.string().optional(),
   question: z.string(),
   multiple: z.boolean().optional(),
   options: z.array(
     z.object({
       label: z.string(),
+      value: z.string().optional(),
       description: z.string().optional(),
     })
   ),
@@ -213,6 +215,7 @@ export const PendingQuestionItemSchema = z.object({
 export const PendingQuestionSchema = z.object({
   id: z.string(),
   sessionId: z.string(),
+  source: z.enum(['form', 'question']).default('form'),
   questions: z.array(PendingQuestionItemSchema),
 });
 export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;

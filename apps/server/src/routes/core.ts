@@ -280,14 +280,23 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const session = repo.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'Session not found' }, 404);
     const requestId = c.req.param('requestId');
-    const body = (await c.req.json()) as { answers?: string[][] };
+    const body = (await c.req.json()) as {
+      source?: 'form' | 'question';
+      answers?: string[][];
+      answerMap?: Record<string, unknown>;
+    };
     if (!Array.isArray(body.answers)) {
       return c.json({ error: 'answers (string[][]) is required' }, 400);
     }
     const client = opencodeManager.getClient(session.hostId);
     if (!client) return c.json({ error: 'Host not connected' }, 503);
 
-    await client.replyQuestion(requestId, body.answers, session.workspacePath ?? undefined);
+    await client.replyQuestion(session.opencodeSessionId, requestId, {
+      source: body.source,
+      answers: body.answers,
+      answerMap: body.answerMap,
+      directory: session.workspacePath ?? undefined,
+    });
     const updated = repo.updateSessionRuntimeState(session.id, 'running', 0);
     if (updated) events.publish('session.changed', updated);
     return c.json({ ok: true });
@@ -297,10 +306,14 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const session = repo.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'Session not found' }, 404);
     const requestId = c.req.param('requestId');
+    const body = (await c.req.json().catch(() => ({}))) as { source?: 'form' | 'question' };
     const client = opencodeManager.getClient(session.hostId);
     if (!client) return c.json({ error: 'Host not connected' }, 503);
 
-    await client.rejectQuestion(requestId, session.workspacePath ?? undefined);
+    await client.rejectQuestion(session.opencodeSessionId, requestId, {
+      source: body.source,
+      directory: session.workspacePath ?? undefined,
+    });
     const updated = repo.updateSessionRuntimeState(session.id, 'running', 0);
     if (updated) events.publish('session.changed', updated);
     return c.json({ ok: true });
