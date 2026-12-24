@@ -15,7 +15,11 @@
     "dev:web": "npm --workspace @opencode-studio/web run dev",
     "build": "npm --workspace @opencode-studio/shared run build && npm --workspace @opencode-studio/web run build && npm --workspace @opencode-studio/server run build",
     "typecheck": "npm --workspace @opencode-studio/shared run typecheck && npm --workspace @opencode-studio/server run typecheck && npm --workspace @opencode-studio/web run typecheck",
-    "test": "npm --workspace @opencode-studio/server run test"
+    "test": "npm --workspace @opencode-studio/server run test",
+    "release:check": "bun scripts/release.mjs check-versions",
+    "release:bump": "bun scripts/release.mjs bump",
+    "release:package": "bun scripts/package-release.mjs",
+    "release:verify": "bun scripts/verify-release.mjs"
   },
   "engines": {
     "node": ">=22.0.0"

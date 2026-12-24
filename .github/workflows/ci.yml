@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node 22 (typecheck, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify workspace version lockstep
+        run: node scripts/release.mjs check-versions
+
+      - name: Typecheck workspaces
+        run: npm run typecheck
+
+      - name: Run server tests (Vitest + node:sqlite)
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          GH_CONFIG_DIR: /tmp/gh-empty
+        run: npm test
+
+      - name: Build all workspaces
+        run: npm run build
+
+  bun:
+    name: Bun (typecheck, test, bundle smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify workspace version lockstep
+        run: bun scripts/release.mjs check-versions
+
+      - name: Validate deploy shell scripts
+        run: bash -n deploy/*.sh
+
+      - name: Typecheck workspaces
+        run: |
+          bun run --cwd packages/shared typecheck
+          bun run --cwd apps/server typecheck
+          bun run --cwd apps/web typecheck
+
+      - name: Run server tests (bun:sqlite)
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          GH_CONFIG_DIR: /tmp/gh-empty
+        run: bun test apps/server/test/server.test.ts
+
+      - name: Build web PWA
+        run: bun run --cwd apps/web build
+
+      - name: Package and smoke-test release tarball
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          CI_VERSION="0.0.0-ci.${SHORT_SHA}"
+          CI_TAG="v${CI_VERSION}"
+          bun scripts/package-release.mjs \
+            --version "$CI_VERSION" \
+            --tag "$CI_TAG" \
+            --sha "$GITHUB_SHA" \
+            --out-dir dist/release
+          bun scripts/verify-release.mjs \
+            --dir dist/release \
+            --expected-tag "$CI_TAG" \
+            --expected-version "$CI_VERSION" \
+            --expected-sha "$GITHUB_SHA"

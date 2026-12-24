@@ -45,6 +45,13 @@ npm run build
    ```
 4. Open `https://<your-host>.<your-tailnet>.ts.net` on your PC browser for split panels, or on iPhone Safari (tap **Share → Add to Home Screen**, then enable Web Push in **More → Settings**).
 
+## CI/CD & Releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main`, verifying typechecks, tests, and builds on both Node 22 (`node:sqlite`) and Bun (`bun:sqlite`), plus a release tarball smoke test.
+- **Prepare Release** (`.github/workflows/prepare-release.yml`) is a one-click `workflow_dispatch` action that bumps all workspace manifests and lockfiles in lockstep and opens a `release/vX.Y.Z` PR against `main`.
+- **Release** (`.github/workflows/release.yml`) runs automatically when a `release/vX.Y.Z` PR is merged into `main` (and also supports `workflow_dispatch` or pushing a `v*` tag). It validates versions, runs full Node + Bun tests, packages and smoke-tests `opencode-studio-<tag>.tar.gz` + `SHA256SUMS.txt` + `build-info.json`, creates the `vX.Y.Z` tag, and publishes the GitHub Release.
+- See [docs/RELEASING.md](./docs/RELEASING.md) for the full release checklist and tarball install instructions.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

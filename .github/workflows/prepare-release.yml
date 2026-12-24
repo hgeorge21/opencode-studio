@@ -1,0 +1,162 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semver bump type (or choose "custom" and fill version below)
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      version:
+        description: Explicit version when bump=custom (e.g. 0.2.0 or 0.2.0-rc.1)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Bump versions and open Release PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Bump workspace versions and lockfiles
+        id: bump
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP_TYPE" = "custom" ]; then
+            if [ -z "$CUSTOM_VERSION" ]; then
+              echo "ERROR: version input is required when bump=custom." >&2
+              exit 1
+            fi
+            TARGET="$CUSTOM_VERSION"
+          else
+            TARGET="$BUMP_TYPE"
+          fi
+
+          bun scripts/release.mjs bump "$TARGET" --github-output "$GITHUB_OUTPUT"
+
+      - name: Ensure release tag does not already exist
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "ERROR: Tag ${TAG} already exists." >&2
+            exit 1
+          fi
+
+      - name: Verify lockfiles, typechecks, and tests after bump
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          GH_CONFIG_DIR: /tmp/gh-empty
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm test
+          bun install --frozen-lockfile
+          bun test apps/server/test/server.test.ts
+          bun scripts/release.mjs check-versions
+
+      - name: Commit version bump to release branch
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH"
+          git add \
+            package.json \
+            packages/shared/package.json \
+            apps/server/package.json \
+            apps/web/package.json \
+            package-lock.json \
+            bun.lock
+
+          git commit -m "chore(release): ${TAG}"
+          git push origin "$BRANCH" --force
+
+      - name: Open or update Release PR
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          PREV_VERSION: ${{ steps.bump.outputs.previous_version }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          TAG: ${{ steps.bump.outputs.tag }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
+          PRERELEASE: ${{ steps.bump.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+
+          cat > pr-body.md <<EOF
+          ## Release \`${TAG}\`
+
+          Bumps all workspace manifests and lockfiles in lockstep from \`${PREV_VERSION}\` to \`${VERSION}\`:
+          - \`package.json\`
+          - \`packages/shared/package.json\`
+          - \`apps/server/package.json\`
+          - \`apps/web/package.json\`
+          - \`package-lock.json\`
+          - \`bun.lock\`
+
+          ### What happens on merge
+          Merging this PR into \`main\` automatically triggers **\`.github/workflows/release.yml\`**, which will:
+          1. Validate \`${TAG}\` and lockstep versions on the merge commit.
+          2. Run full Node 22 + Bun test suites and build the production Web PWA.
+          3. Package \`opencode-studio-${TAG}.tar.gz\` + \`SHA256SUMS.txt\` + \`build-info.json\` and run a live boot smoke test.
+          4. Create tag \`${TAG}\` and publish the GitHub Release (prerelease: \`${PRERELEASE}\`).
+
+          > **Note:** If branch protection requires PR status checks and \`CI\` did not auto-start (default \`GITHUB_TOKEN\` PRs do not trigger \`pull_request\` workflows), configure a \`RELEASE_PR_TOKEN\` secret or close and reopen this PR once.
+          EOF
+
+          EXISTING_PR="$(gh pr list --repo "$REPO" --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" \
+              --repo "$REPO" \
+              --title "chore(release): ${TAG}" \
+              --body-file pr-body.md
+            echo "Updated Release PR #${EXISTING_PR}"
+          else
+            PR_URL="$(gh pr create \
+              --repo "$REPO" \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(release): ${TAG}" \
+              --body-file pr-body.md)"
+            echo "Opened Release PR: ${PR_URL}"
+          fi
