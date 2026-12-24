@@ -121,8 +121,15 @@ export function registerIntegrationRoutes(app: Hono, services: StudioServices): 
   app.get('/api/github/search', async (c) => {
     const q = c.req.query('q') || '';
     const repoFilter = c.req.query('repo') || undefined;
+    const scopeParam = c.req.query('scope');
+    const scope: 'repo' | 'mine' | 'all' =
+      scopeParam === 'all' || scopeParam === 'mine' || scopeParam === 'repo'
+        ? scopeParam
+        : repoFilter
+          ? 'repo'
+          : 'mine';
     if (!q.trim()) return c.json({ items: [] });
-    const items = await github.searchGitHub(q, repoFilter);
+    const items = await github.searchGitHub(q, repoFilter, scope);
     return c.json({ items });
   });
 

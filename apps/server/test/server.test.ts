@@ -568,4 +568,70 @@ describe('opencode-studio server core', () => {
     await services.opencodeManager.autoSummarizeTitle(session.id, 'Another phone prompt');
     expect(services.repo.getSession(session.id)?.title).toBe('My Custom Title');
   });
+
+  it('detects GitHub repos for both repo workspaces and parent directories', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { config, dir } = makeTempConfig();
+    const { app, services } = createStudioApp(config);
+
+    const parentWs = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-studio-ws-'));
+    const repoDir = path.join(parentWs, 'demo-app');
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'feat/pr-demo'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/demo-app.git'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+
+    cleanups.push(() => {
+      services.shutdown();
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(parentWs, { recursive: true, force: true });
+    });
+
+    // 1) Session directly inside the git repo
+    const repoSesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Repo session', workspacePath: repoDir }),
+    });
+    const repoSession = ((await repoSesRes.json()) as { session: { id: string } }).session;
+
+    const repoSuggestRes = await app.request(`/api/sessions/${repoSession.id}/links/suggestions`);
+    expect(repoSuggestRes.status).toBe(200);
+    const repoSuggest = (await repoSuggestRes.json()) as {
+      detectedRepo?: string;
+      detectedBranch?: string;
+      detectedRepos: Array<{ repo: string; branch: string }>;
+    };
+    expect(repoSuggest.detectedRepo).toBe('acme/demo-app');
+    expect(repoSuggest.detectedBranch).toBe('feat/pr-demo');
+    expect(repoSuggest.detectedRepos).toEqual([{ repo: 'acme/demo-app', branch: 'feat/pr-demo' }]);
+
+    // 2) Session in a parent directory containing child git repos
+    const parentSesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Parent session', workspacePath: parentWs }),
+    });
+    const parentSession = ((await parentSesRes.json()) as { session: { id: string } }).session;
+
+    const parentSuggestRes = await app.request(`/api/sessions/${parentSession.id}/links/suggestions`);
+    expect(parentSuggestRes.status).toBe(200);
+    const parentSuggest = (await parentSuggestRes.json()) as {
+      detectedRepo?: string;
+      detectedRepos: Array<{ repo: string; branch: string }>;
+    };
+    expect(parentSuggest.detectedRepo).toBeUndefined();
+    expect(parentSuggest.detectedRepos).toEqual([{ repo: 'acme/demo-app', branch: 'feat/pr-demo' }]);
+
+    // 3) Detect endpoint always returns structured result with reason when 0 links found
+    const detectRes = await app.request(`/api/sessions/${parentSession.id}/links/detect`, {
+      method: 'POST',
+    });
+    expect(detectRes.status).toBe(200);
+    const detectBody = (await detectRes.json()) as { links: unknown[]; reason?: string };
+    expect(detectBody.links).toEqual([]);
+    expect(typeof detectBody.reason).toBe('string');
+  });
 });

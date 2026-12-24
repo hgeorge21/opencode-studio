@@ -134,8 +134,40 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getSessionLinkSuggestions: (sessionId: string) =>
+    apiFetch<{
+      configured: boolean;
+      user?: string;
+      detectedRepo?: string;
+      detectedBranch?: string;
+      detectedRepos: Array<{ repo: string; branch: string }>;
+      items: Array<{
+        kind: 'pr' | 'issue';
+        repo: string;
+        number: number;
+        title: string;
+        state: string;
+        url: string;
+        headBranch?: string;
+        baseBranch?: string;
+        draft?: boolean;
+        updatedAt?: string;
+        matchesBranch?: boolean;
+        alreadyLinked?: boolean;
+      }>;
+    }>(`/api/sessions/${sessionId}/links/suggestions`),
   detectSessionLinks: (sessionId: string) =>
-    apiFetch<{ links: SessionLink[] }>(`/api/sessions/${sessionId}/links/detect`, {
+    apiFetch<{
+      links: SessionLink[];
+      repo?: string;
+      branch?: string;
+      reposScanned: Array<{ repo: string; branch: string }>;
+      reason?: string;
+    }>(`/api/sessions/${sessionId}/links/detect`, {
+      method: 'POST',
+    }),
+  refreshSessionLink: (sessionId: string, linkId: string) =>
+    apiFetch<{ link: SessionLink }>(`/api/sessions/${sessionId}/links/${linkId}/refresh`, {
       method: 'POST',
     }),
   deleteSessionLink: (sessionId: string, linkId: string) =>
@@ -157,8 +189,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ token }),
     }),
-  searchGitHub: (q: string, repo?: string) =>
-    apiFetch<{
+  searchGitHub: (q: string, repo?: string, scope?: 'repo' | 'mine' | 'all') => {
+    const params = new URLSearchParams({ q });
+    if (repo) params.set('repo', repo);
+    if (scope) params.set('scope', scope);
+    return apiFetch<{
       items: Array<{
         kind: 'pr' | 'issue';
         repo: string;
@@ -167,7 +202,8 @@ export const api = {
         state: string;
         url: string;
       }>;
-    }>(`/api/github/search?q=${encodeURIComponent(q)}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}`),
+    }>(`/api/github/search?${params.toString()}`);
+  },
   getGitHubDetails: (repo: string, kind: 'pr' | 'issue', number: number) =>
     apiFetch<{
       details: {

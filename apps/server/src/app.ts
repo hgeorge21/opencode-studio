@@ -59,6 +59,9 @@ export function createStudioApp(config: StudioConfig): { app: Hono; services: St
   const opencodeManager = new OpenCodeManager(config, repo, events, push);
   const sshManager = new SshHostManager(config, repo, vault, events, opencodeManager);
   const github = new GitHubService(config, repo, vault, events, sshManager);
+  opencodeManager.setOnSessionSynced((sessionId) => {
+    void github.autoDetectForSession(sessionId).catch(() => {});
+  });
   const automations = new AutomationEngine(repo, events, opencodeManager, sshManager, push);
   const plugins = new PluginManager(repo, events, sshManager, opencodeManager);
 

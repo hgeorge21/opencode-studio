@@ -13,6 +13,8 @@ interface ManagedHostClient {
 
 export class OpenCodeManager {
   private readonly clients = new Map<string, ManagedHostClient>();
+  private readonly autoDetectedSessions = new Set<string>();
+  private onSessionSyncedHook: ((sessionId: string) => void) | null = null;
   private stopped = false;
   private readonly config: StudioConfig;
   private readonly repo: StudioRepository;
@@ -29,6 +31,10 @@ export class OpenCodeManager {
     this.repo = repo;
     this.events = events;
     this.push = push;
+  }
+
+  setOnSessionSynced(handler: (sessionId: string) => void): void {
+    this.onSessionSyncedHook = handler;
   }
 
   async startLocal(): Promise<void> {
@@ -219,6 +225,15 @@ export class OpenCodeManager {
         preserveTimestamps: true,
       });
       this.events.publish('session.changed', meta);
+      if (
+        meta.workspacePath &&
+        meta.links.length === 0 &&
+        this.onSessionSyncedHook &&
+        !this.autoDetectedSessions.has(meta.id)
+      ) {
+        this.autoDetectedSessions.add(meta.id);
+        this.onSessionSyncedHook(meta.id);
+      }
     }
   }
 
