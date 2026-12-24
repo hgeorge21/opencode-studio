@@ -419,9 +419,29 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     return c.json({ link }, 201);
   });
 
+  app.get('/api/sessions/:id/links/suggestions', async (c) => {
+    const session = repo.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    const result = await github.listSuggestionsForSession(session.id);
+    return c.json(result);
+  });
+
   app.post('/api/sessions/:id/links/detect', async (c) => {
-    const links = await github.autoDetectForSession(c.req.param('id'));
-    return c.json({ links });
+    const result = await github.autoDetectForSession(c.req.param('id'));
+    return c.json(result);
+  });
+
+  app.post('/api/sessions/:id/links/:linkId/refresh', async (c) => {
+    const session = repo.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    const existing = session.links.find((l) => l.id === c.req.param('linkId'));
+    if (!existing) return c.json({ error: 'Link not found' }, 404);
+    const link = await github.linkToSession(
+      session.id,
+      { repo: existing.repo, kind: existing.kind, number: existing.number },
+      existing.autoDetected
+    );
+    return c.json({ link });
   });
 
   app.delete('/api/sessions/:id/links/:linkId', (c) => {
