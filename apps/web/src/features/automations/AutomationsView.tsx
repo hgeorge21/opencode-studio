@@ -336,7 +336,7 @@ export function AutomationsView({ onOpenSession }: { onOpenSession?: (sessionId:
                 onChange={(e) => setFolderId(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
               >
-                <option value="">Inbox</option>
+                <option value="">Uncategorized</option>
                 {folders.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.name}

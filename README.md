@@ -32,7 +32,7 @@ Everything stays bound to `127.0.0.1` on your Linux host. **Tailscale Serve** pr
 ## Features
 
 - **Google AI Ultra & Multi-Provider Support**: Connects to OpenCode's native `Google AI Ultra plan` (`/connect`) and standard API-key providers, with per-session model selection and token/cost usage stats in Settings.
-- **Color-Coded Nested Folders**: Unlimited folder/subfolder nesting with color rails, smart views (*Inbox*, *Running*, *Approvals*, *Pinned*, *PRs*, *Archived*), desktop drag-and-drop, and a touch-friendly mobile sheet.
+- **Color-Coded Nested Folders**: Unlimited folder/subfolder nesting with color rails, a pinned *Needs Attention* section for pending questions/approvals, smart views (*Running*, *Approvals*, *Pinned*, *PRs*, *Archived*), desktop drag-and-drop, and a touch-friendly mobile sheet.
 - **Git Branch Sessions & Prompt Attachments**: Create sessions directly on an existing or new git branch, lock custom session titles, queue follow-up messages while busy, reply to interactive OpenCode questions/tool approvals, and attach images or files.
 - **Desktop Split Panels (`dockview-react`)**: Drag sessions onto any pane edge alongside live diffs, resizable `xterm.js` PTY terminals, and the GitHub PR inspector, and save named layouts. Lazily loaded on desktop only so iPhone stays fast.
 - **GitHub PR & Issue Linking**: Auto-detects open PRs and closing issues from your session's git branch (local or remote SSH), shows live CI/review badges, and offers 1-click *Inject Context* and *Address Review Comments*.

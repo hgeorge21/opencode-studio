@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, ArchiveRestore, Folder as FolderIcon, Inbox, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Folder as FolderIcon, Layers, Trash2 } from 'lucide-react';
 import type { SessionMeta } from '@opencode-studio/shared';
 import { Modal } from '../../components/Modal.tsx';
 import { api } from '../../lib/api.ts';
@@ -120,8 +120,8 @@ export function MoveFolderSheet({ session, onClose }: MoveFolderSheetProps) {
                 : 'text-slate-200 hover:bg-slate-800'
             }`}
           >
-            <Inbox className="h-4 w-4 text-slate-400" />
-            <span>Inbox (Uncategorized)</span>
+            <Layers className="h-4 w-4 text-slate-400" />
+            <span>Uncategorized</span>
           </button>
 
           {folders.map((folder) => {
