@@ -1,7 +1,34 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_DIR="${1:-$HOME/opencode-studio}"
+REPO_DIR="$HOME/opencode-studio"
+USE_TAILSCALE="auto"
+
+for arg in "$@"; do
+  case "$arg" in
+    --no-tailscale)
+      USE_TAILSCALE="false"
+      ;;
+    --tailscale)
+      USE_TAILSCALE="true"
+      ;;
+    -h|--help)
+      echo "Usage: bash deploy/install-linux.sh [REPO_DIR] [--no-tailscale]"
+      exit 0
+      ;;
+    *)
+      REPO_DIR="$arg"
+      ;;
+  esac
+done
+
+if [ "$USE_TAILSCALE" = "auto" ]; then
+  if command -v tailscale >/dev/null 2>&1; then
+    USE_TAILSCALE="true"
+  else
+    USE_TAILSCALE="false"
+  fi
+fi
 
 echo "==> 1. Checking Bun & OpenCode..."
 command -v bun >/dev/null 2>&1 || {
@@ -32,7 +59,7 @@ LOCAL_OPENCODE_URL=http://127.0.0.1:4096
 OPENCODE_SERVER_USERNAME=opencode
 OPENCODE_SERVER_PASSWORD=$PW
 LOCAL_OPENCODE_PASSWORD=$PW
-REQUIRE_TAILSCALE_AUTH=true
+REQUIRE_TAILSCALE_AUTH=$USE_TAILSCALE
 EOF
   chmod 600 "$HOME/.config/opencode-studio/env"
 fi
@@ -64,11 +91,22 @@ set -a; source "$HOME/.config/opencode-studio/env"; set +a
 curl -sf -u "opencode:$LOCAL_OPENCODE_PASSWORD" http://127.0.0.1:4096/api/info && echo " (opencode v2 OK)" || echo "WARN: opencode-serve did not respond on :4096/api/info (check: journalctl --user -u opencode-serve -n 30)"
 curl -sf http://127.0.0.1:3737/api/health && echo " (studio OK)" || echo "WARN: opencode-studio did not respond on :3737 (check: journalctl --user -u opencode-studio -n 30)"
 
-echo "==> 5. Enabling Tailscale Serve HTTPS..."
-bash "$REPO_DIR/deploy/tailscale-serve.sh"
-
-echo ""
-echo "Done! Next steps:"
-echo "  1) Connect Google AI Ultra inside OpenCode: run 'opencode' -> /connect -> Google AI Ultra plan"
-echo "  2) Ensure GitHub CLI is logged in: 'gh auth status'"
-echo "  3) Open your https://<host>.<tailnet>.ts.net URL on iPhone Safari -> Share -> Add to Home Screen"
+if [ "$USE_TAILSCALE" = "true" ]; then
+  echo "==> 5. Enabling Tailscale Serve HTTPS..."
+  bash "$REPO_DIR/deploy/tailscale-serve.sh"
+  echo ""
+  echo "Done! Next steps:"
+  echo "  1) Connect your AI provider inside OpenCode: run 'opencode' -> /connect"
+  echo "  2) Ensure GitHub CLI is logged in: 'gh auth status'"
+  echo "  3) Open your https://<host>.<tailnet>.ts.net URL on PC or iPhone Safari -> Share -> Add to Home Screen"
+else
+  echo "==> 5. Skipping Tailscale Serve (--no-tailscale or tailscale not installed)."
+  echo ""
+  echo "Done! Next steps (Without Tailscale):"
+  echo "  1) Connect your AI provider inside OpenCode: run 'opencode' -> /connect"
+  echo "  2) Ensure GitHub CLI is logged in: 'gh auth status'"
+  echo "  3) Access from your laptop via SSH port forwarding:"
+  echo "       ssh -L 3737:127.0.0.1:3737 <user>@<your-linux-host>"
+  echo "     Then open http://127.0.0.1:3737 in your browser."
+  echo "     (Or put an HTTPS reverse proxy with auth in front of http://127.0.0.1:3737.)"
+fi
