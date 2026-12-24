@@ -17,7 +17,7 @@ import {
   Folder as FolderIcon,
   FolderPlus,
   GitPullRequest,
-  Inbox,
+  Layers,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -63,9 +63,18 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const hostMap = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   const activeSessions = useMemo(() => sessions.filter((s) => !s.archived), [sessions]);
   const archivedCount = sessions.length - activeSessions.length;
+
+  const attentionSessions = useMemo(
+    () =>
+      activeSessions
+        .filter((s) => s.pendingApprovalCount > 0 || s.status === 'waiting_approval')
+        .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+    [activeSessions]
+  );
 
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -118,7 +127,7 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
       list.push(s);
       map.set(s.folderId, list);
     }
-    // Sort each folder & Inbox newest-first by default (pinned sessions stay on top)
+    // Sort each folder & Uncategorized newest-first by default (pinned sessions stay on top)
     for (const list of map.values()) {
       list.sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -265,6 +274,61 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
           </div>
         ) : (
         <DndContext sensors={sensors} onDragEnd={(e) => void handleDragEnd(e)}>
+          {/* Pinned Needs Attention Section (Pending Questions & Approvals across all folders) */}
+          {attentionSessions.length > 0 && (
+            <div className="mb-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-1.5">
+              <div className="mb-1 flex items-center gap-1.5 px-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                <BellRing className="h-3.5 w-3.5 animate-pulse" />
+                <span>Needs Attention</span>
+                <span className="rounded-full bg-amber-500/25 px-1.5 py-0.2 text-[10px] font-semibold text-amber-200">
+                  {attentionSessions.length}
+                </span>
+              </div>
+              <div className="space-y-1">
+                {attentionSessions.map((session) => {
+                  const folder = session.folderId ? folderMap.get(session.folderId) : null;
+                  const folderColor = folder ? resolveColorHex(folder.color) : '#64748b';
+                  const isSelected = selectedSessionId === session.id;
+                  return (
+                    <button
+                      key={`attn-${session.id}`}
+                      type="button"
+                      onClick={() => onOpenSession(session)}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                        isSelected
+                          ? 'bg-amber-500/25 text-amber-100 ring-1 ring-amber-400/50'
+                          : 'bg-slate-900/75 text-slate-100 hover:bg-slate-900'
+                      }`}
+                    >
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{session.title}</div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: folderColor }}
+                            />
+                            <span className="truncate">{folder ? folder.name : 'Uncategorized'}</span>
+                          </span>
+                          <span>·</span>
+                          <span className="truncate">
+                            {hostMap.get(session.hostId)?.name || session.hostId}
+                          </span>
+                        </div>
+                      </div>
+                      {session.pendingApprovalCount > 0 && (
+                        <span className="shrink-0 rounded-full bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                          {session.pendingApprovalCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Top-level Folders */}
           <div className="space-y-1">
             {(childrenByParent.get(null) ?? []).map((folder) => (
@@ -290,7 +354,7 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
                   setFolderModalOpen(true);
                 }}
                 onDeleteFolder={async (f) => {
-                  if (confirm(`Delete folder "${f.name}"? Sessions inside will move to Inbox.`)) {
+                  if (confirm(`Delete folder "${f.name}"? Sessions inside will move to Uncategorized.`)) {
                     await api.deleteFolder(f.id);
                     await refreshFoldersAndSessions();
                   }
@@ -310,8 +374,8 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
             ))}
           </div>
 
-          {/* Inbox / Uncategorized Drop Zone */}
-          <InboxSection
+          {/* Uncategorized Drop Zone */}
+          <UncategorizedSection
             sessions={sessionsByFolder.get(null) ?? []}
             hostMap={hostMap}
             selectedSessionId={selectedSessionId}
@@ -482,7 +546,7 @@ function FolderNode(props: FolderNodeProps) {
   );
 }
 
-function InboxSection({
+function UncategorizedSection({
   sessions,
   hostMap,
   selectedSessionId,
@@ -506,7 +570,7 @@ function InboxSection({
   onDeleteSession: (s: SessionMeta) => Promise<void>;
 }) {
   const { setNodeRef, isOver } = useDroppable({
-    id: 'drop-folder-inbox',
+    id: 'drop-folder-uncategorized',
     data: { targetFolderId: null },
   });
 
@@ -518,13 +582,13 @@ function InboxSection({
       }`}
     >
       <div className="mb-1 flex items-center gap-2 px-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-        <Inbox className="h-3.5 w-3.5" />
-        <span>Inbox</span>
+        <Layers className="h-3.5 w-3.5" />
+        <span>Uncategorized</span>
         <span className="text-[10px] font-normal">({sessions.length})</span>
       </div>
       {sessions.length === 0 ? (
         <p className="px-2 py-2 text-[11px] text-slate-500">
-          Drop sessions here or click + New to start.
+          Drop sessions here to remove from a folder, or click + New.
         </p>
       ) : (
         <div className="space-y-0.5">

@@ -230,7 +230,7 @@ export function NewSessionModal({
               onChange={(e) => setFolderId(e.target.value || null)}
               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[16px] text-slate-100 outline-none focus:border-blue-500 sm:text-xs"
             >
-              <option value="">Inbox</option>
+              <option value="">Uncategorized</option>
               {folders.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
