@@ -95,6 +95,7 @@ export class GitHubService {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private initialPollTimer: ReturnType<typeof setTimeout> | null = null;
   private syncInFlight = false;
+  private readonly lastAutoDetectAt = new Map<string, number>();
   private readonly config: StudioConfig;
   private readonly repo: StudioRepository;
   private readonly vault: SecretVault;
@@ -402,6 +403,27 @@ export class GitHubService {
           // Ignore individual link sync errors
         }
       }
+
+      // Also detect newly created PRs on currently running or very recently active sessions
+      const recentCutoff = Date.now() - 5 * 60_000;
+      const activeSessions = this.repo
+        .listSessions()
+        .filter((s) => {
+          if (s.archived || !s.workspacePath) return false;
+          if (s.status === 'running') return true;
+          const lastMs = Date.parse(s.lastActivityAt);
+          return Number.isFinite(lastMs) && lastMs >= recentCutoff;
+        })
+        .slice(0, 5);
+
+      for (const s of activeSessions) {
+        try {
+          await this.autoDetectForSession(s.id, { force: false });
+        } catch {
+          // Ignore individual session auto-detect errors
+        }
+      }
+
       return checked;
     } finally {
       this.syncInFlight = false;
@@ -544,7 +566,18 @@ export class GitHubService {
     return [];
   }
 
-  async autoDetectForSession(sessionMetaId: string): Promise<AutoDetectResult> {
+  async autoDetectForSession(
+    sessionMetaId: string,
+    opts?: { force?: boolean }
+  ): Promise<AutoDetectResult> {
+    const force = Boolean(opts?.force);
+    const now = Date.now();
+    const lastRun = this.lastAutoDetectAt.get(sessionMetaId) ?? 0;
+    if (!force && now - lastRun < 15_000) {
+      return { links: [], reposScanned: [], reason: 'Recently checked.' };
+    }
+    this.lastAutoDetectAt.set(sessionMetaId, now);
+
     const session = this.repo.getSession(sessionMetaId);
     if (!session) {
       return { links: [], reposScanned: [], reason: 'Session not found.' };
@@ -565,6 +598,10 @@ export class GitHubService {
         reason: 'GitHub is not connected. Add a token in Settings or run `gh auth login`.',
       };
     }
+
+    const existingKeys = new Set(
+      session.links.map((l) => `${l.repo.toLowerCase()}#${l.kind}#${l.number}`)
+    );
 
     try {
       const { primaryRepo, childRepos } = await this.detectWorkspaceRepos(
@@ -595,6 +632,8 @@ export class GitHubService {
         const prs = await this.findBranchPrs(primaryRepo.repo, primaryRepo.branch, token);
         const created: SessionLink[] = [];
         for (const pr of prs.slice(0, 3)) {
+          const prKey = `${primaryRepo.repo.toLowerCase()}#pr#${pr.number}`;
+          if (!force && existingKeys.has(prKey)) continue;
           created.push(...(await this.linkPrAndClosingIssues(sessionMetaId, primaryRepo.repo, pr)));
         }
 
@@ -625,6 +664,8 @@ export class GitHubService {
           try {
             const prs = await this.findBranchPrs(child.repo, child.branch, token);
             for (const pr of prs.slice(0, 2)) {
+              const prKey = `${child.repo.toLowerCase()}#pr#${pr.number}`;
+              if (!force && existingKeys.has(prKey)) continue;
               created.push(...(await this.linkPrAndClosingIssues(sessionMetaId, child.repo, pr)));
             }
           } catch {
