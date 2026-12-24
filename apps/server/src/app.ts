@@ -79,6 +79,7 @@ export function createStudioApp(config: StudioConfig): { app: Hono; services: St
     plugins,
     shutdown: () => {
       automations.shutdown();
+      github.shutdown();
       sshManager.shutdown();
       opencodeManager.shutdown();
       db.close();

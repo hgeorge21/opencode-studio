@@ -634,4 +634,75 @@ describe('opencode-studio server core', () => {
     expect(detectBody.links).toEqual([]);
     expect(typeof detectBody.reason).toBe('string');
   });
+
+  it('syncs merged PR state across all linked sessions', () => {
+    const { config, dir } = makeTempConfig();
+    const { services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const s1 = services.repo.upsertSession({
+      hostId: 'local',
+      opencodeSessionId: 'ses_sync_1',
+      title: 'Session 1',
+    });
+    const s2 = services.repo.upsertSession({
+      hostId: 'local',
+      opencodeSessionId: 'ses_sync_2',
+      title: 'Session 2',
+    });
+
+    for (const s of [s1, s2]) {
+      services.repo.upsertSessionLink({
+        sessionMetaId: s.id,
+        provider: 'github',
+        kind: 'pr',
+        repo: 'acme/demo-app',
+        number: 7,
+        url: 'https://github.com/acme/demo-app/pull/7',
+        title: 'Demo PR',
+        state: 'open',
+        ciStatus: 'pending',
+        reviewState: 'review_required',
+        unresolvedThreads: 0,
+        labels: [],
+        autoDetected: true,
+      });
+    }
+
+    const changed = services.repo.syncSessionLinksByRef({
+      repo: 'acme/demo-app',
+      kind: 'pr',
+      number: 7,
+      url: 'https://github.com/acme/demo-app/pull/7',
+      title: 'Demo PR',
+      state: 'merged',
+      ciStatus: 'success',
+      reviewState: 'approved',
+      unresolvedThreads: 0,
+      labels: [],
+    });
+
+    expect(changed).toHaveLength(2);
+    expect(changed.every((l) => l.state === 'merged')).toBe(true);
+    expect(services.repo.getSession(s1.id)?.links[0]?.state).toBe('merged');
+    expect(services.repo.getSession(s2.id)?.links[0]?.state).toBe('merged');
+
+    // Re-syncing identical state should report 0 changes
+    const unchanged = services.repo.syncSessionLinksByRef({
+      repo: 'acme/demo-app',
+      kind: 'pr',
+      number: 7,
+      url: 'https://github.com/acme/demo-app/pull/7',
+      title: 'Demo PR',
+      state: 'merged',
+      ciStatus: 'success',
+      reviewState: 'approved',
+      unresolvedThreads: 0,
+      labels: [],
+    });
+    expect(unchanged).toHaveLength(0);
+  });
 });

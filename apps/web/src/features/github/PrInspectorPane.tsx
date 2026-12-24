@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   CircleDot,
   ExternalLink,
+  GitMerge,
   GitPullRequest,
   Link2,
   MessageSquareCode,
@@ -117,19 +118,34 @@ export function PrInspectorPane({ sessionId, link }: PrInspectorPaneProps) {
         <div className="mb-3 flex flex-wrap gap-1.5 border-b border-slate-800/80 pb-2.5">
           {links.map((item) => {
             const isSelected = item.id === activeLink.id;
+            const isMerged = item.kind === 'pr' && item.state === 'merged';
+            const isClosed = item.state === 'closed';
+            const pillStyle = isMerged
+              ? isSelected
+                ? 'border-purple-500/70 bg-purple-500/25 text-purple-200'
+                : 'border-purple-500/35 bg-purple-500/10 text-purple-300 hover:bg-purple-500/20'
+              : isClosed
+                ? isSelected
+                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/15'
+                : isSelected
+                  ? 'border-blue-500/50 bg-blue-600/20 text-blue-200'
+                  : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200';
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setSelectedLinkId(item.id)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                  isSelected
-                    ? 'border-blue-500/50 bg-blue-600/20 text-blue-200'
-                    : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
-                }`}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${pillStyle}`}
               >
                 {item.kind === 'pr' ? (
-                  <GitPullRequest className="h-3 w-3 text-emerald-400" />
+                  isMerged ? (
+                    <GitMerge className="h-3 w-3 text-purple-400" />
+                  ) : (
+                    <GitPullRequest
+                      className={`h-3 w-3 ${isClosed ? 'text-rose-400' : 'text-emerald-400'}`}
+                    />
+                  )
                 ) : (
                   <CircleDot className="h-3 w-3 text-blue-400" />
                 )}
@@ -142,19 +158,40 @@ export function PrInspectorPane({ sessionId, link }: PrInspectorPaneProps) {
 
       <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            {activeLink.kind === 'pr' ? (
-              <GitPullRequest className="h-4 w-4 text-emerald-400" />
-            ) : (
-              <CircleDot className="h-4 w-4 text-blue-400" />
-            )}
-            <span className="font-mono">
-              {activeLink.repo}#{activeLink.number}
-            </span>
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase">
-              {details?.state || activeLink.state}
-            </span>
-          </div>
+          {(() => {
+            const effectiveState = details?.state || activeLink.state;
+            const isMerged = activeLink.kind === 'pr' && effectiveState === 'merged';
+            const isClosed = effectiveState === 'closed';
+            const isDraft = effectiveState === 'draft';
+            const badgeClass = isMerged
+              ? 'border border-purple-500/50 bg-purple-500/25 text-purple-200'
+              : isClosed
+                ? 'border border-rose-500/40 bg-rose-500/15 text-rose-300'
+                : isDraft
+                  ? 'border border-slate-600 bg-slate-700/60 text-slate-300'
+                  : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
+            return (
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                {activeLink.kind === 'pr' ? (
+                  isMerged ? (
+                    <GitMerge className="h-4 w-4 text-purple-400" />
+                  ) : (
+                    <GitPullRequest
+                      className={`h-4 w-4 ${isClosed ? 'text-rose-400' : isDraft ? 'text-slate-400' : 'text-emerald-400'}`}
+                    />
+                  )
+                ) : (
+                  <CircleDot className="h-4 w-4 text-blue-400" />
+                )}
+                <span className="font-mono">
+                  {activeLink.repo}#{activeLink.number}
+                </span>
+                <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${badgeClass}`}>
+                  {effectiveState}
+                </span>
+              </div>
+            );
+          })()}
           <h3 className="mt-1 text-sm font-semibold text-slate-100">
             {details?.title || activeLink.title}
           </h3>

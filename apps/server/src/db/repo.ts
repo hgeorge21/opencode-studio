@@ -509,6 +509,78 @@ export class StudioRepository {
     return rows.map((r) => this.mapLink(r));
   }
 
+  listAllSessionLinks(): SessionLink[] {
+    const rows = this.db
+      .prepare('SELECT * FROM session_links ORDER BY kind ASC, number DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.mapLink(r));
+  }
+
+  syncSessionLinksByRef(input: {
+    repo: string;
+    kind: SessionLink['kind'];
+    number: number;
+    url: string;
+    title: string;
+    state: string;
+    ciStatus: SessionLink['ciStatus'];
+    reviewState: SessionLink['reviewState'];
+    unresolvedThreads: number;
+    labels: string[];
+  }): SessionLink[] {
+    const existingRows = this.db
+      .prepare(
+        `SELECT * FROM session_links
+         WHERE provider = 'github' AND lower(repo) = lower(?) AND kind = ? AND number = ?`
+      )
+      .all(input.repo, input.kind, input.number) as Record<string, unknown>[];
+
+    if (existingRows.length === 0) return [];
+
+    const syncedAt = nowIso();
+    const labelsJson = JSON.stringify(input.labels);
+    const changed: SessionLink[] = [];
+
+    for (const raw of existingRows) {
+      const prev = this.mapLink(raw);
+      const didChange =
+        prev.state !== input.state ||
+        prev.ciStatus !== input.ciStatus ||
+        prev.reviewState !== input.reviewState ||
+        prev.title !== input.title ||
+        prev.unresolvedThreads !== input.unresolvedThreads ||
+        JSON.stringify(prev.labels) !== labelsJson;
+
+      this.db
+        .prepare(
+          `UPDATE session_links SET
+            url = ?, title = ?, state = ?, ci_status = ?, review_state = ?,
+            unresolved_threads = ?, labels_json = ?, synced_at = ?
+          WHERE id = ?`
+        )
+        .run(
+          input.url,
+          input.title,
+          input.state,
+          input.ciStatus,
+          input.reviewState,
+          input.unresolvedThreads,
+          labelsJson,
+          syncedAt,
+          prev.id
+        );
+
+      if (didChange) {
+        const updatedRow = this.db
+          .prepare('SELECT * FROM session_links WHERE id = ?')
+          .get(prev.id) as Record<string, unknown>;
+        changed.push(this.mapLink(updatedRow));
+      }
+    }
+
+    return changed;
+  }
+
   private groupLinksBySession(): Map<string, SessionLink[]> {
     const rows = this.db
       .prepare('SELECT * FROM session_links ORDER BY kind ASC, number DESC')
