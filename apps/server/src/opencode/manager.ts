@@ -15,6 +15,7 @@ export class OpenCodeManager {
   private readonly clients = new Map<string, ManagedHostClient>();
   private readonly autoDetectedSessions = new Set<string>();
   private onSessionSyncedHook: ((sessionId: string) => void) | null = null;
+  private onSessionTurnCompleteHook: ((sessionId: string) => void) | null = null;
   private stopped = false;
   private readonly config: StudioConfig;
   private readonly repo: StudioRepository;
@@ -35,6 +36,10 @@ export class OpenCodeManager {
 
   setOnSessionSynced(handler: (sessionId: string) => void): void {
     this.onSessionSyncedHook = handler;
+  }
+
+  setOnSessionTurnComplete(handler: (sessionId: string) => void): void {
+    this.onSessionTurnCompleteHook = handler;
   }
 
   async startLocal(): Promise<void> {
@@ -416,6 +421,7 @@ export class OpenCodeManager {
         const updated = this.repo.updateSessionRuntimeState(session.id, 'idle', 0);
         if (updated) this.events.publish('session.changed', updated);
         if (wasRunning) {
+          this.onSessionTurnCompleteHook?.(session.id);
           void this.push.notifyAll({
             title: `Finished: ${session.title}`,
             body: 'OpenCode completed your task.',

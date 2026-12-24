@@ -226,6 +226,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       if (latestIsIdle && questions.length === 0 && session.status === 'running') {
         const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0);
         if (updated) events.publish('session.changed', updated);
+        void github.autoDetectForSession(session.id).catch(() => {});
       }
       return c.json({
         messages,
@@ -427,7 +428,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
   });
 
   app.post('/api/sessions/:id/links/detect', async (c) => {
-    const result = await github.autoDetectForSession(c.req.param('id'));
+    const result = await github.autoDetectForSession(c.req.param('id'), { force: true });
     return c.json(result);
   });
 
