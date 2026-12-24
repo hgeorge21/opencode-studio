@@ -305,8 +305,15 @@ export class GitHubService {
       ? (pr.labels as Array<{ name?: string }>).map((l) => l.name || '').filter(Boolean)
       : [];
 
+    const rawState = String(pr.state ?? 'open').toLowerCase();
     const state =
-      pr.merged || pr.merged_at ? 'merged' : pr.draft ? 'draft' : String(pr.state ?? 'open');
+      pr.merged || pr.merged_at
+        ? 'merged'
+        : rawState === 'closed'
+          ? 'closed'
+          : pr.draft
+            ? 'draft'
+            : rawState;
 
     const details: GitHubItemDetails = {
       repo: ref.repo,

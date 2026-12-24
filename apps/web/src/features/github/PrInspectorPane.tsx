@@ -5,6 +5,8 @@ import {
   ExternalLink,
   GitMerge,
   GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
   Link2,
   MessageSquareCode,
   RefreshCw,
@@ -141,10 +143,12 @@ export function PrInspectorPane({ sessionId, link }: PrInspectorPaneProps) {
                 {item.kind === 'pr' ? (
                   isMerged ? (
                     <GitMerge className="h-3 w-3 text-purple-400" />
+                  ) : isClosed ? (
+                    <GitPullRequestClosed className="h-3 w-3 text-rose-400" />
+                  ) : item.state === 'draft' ? (
+                    <GitPullRequestDraft className="h-3 w-3 text-slate-400" />
                   ) : (
-                    <GitPullRequest
-                      className={`h-3 w-3 ${isClosed ? 'text-rose-400' : 'text-emerald-400'}`}
-                    />
+                    <GitPullRequest className="h-3 w-3 text-emerald-400" />
                   )
                 ) : (
                   <CircleDot className="h-3 w-3 text-blue-400" />
@@ -175,10 +179,12 @@ export function PrInspectorPane({ sessionId, link }: PrInspectorPaneProps) {
                 {activeLink.kind === 'pr' ? (
                   isMerged ? (
                     <GitMerge className="h-4 w-4 text-purple-400" />
+                  ) : isClosed ? (
+                    <GitPullRequestClosed className="h-4 w-4 text-rose-400" />
+                  ) : isDraft ? (
+                    <GitPullRequestDraft className="h-4 w-4 text-slate-400" />
                   ) : (
-                    <GitPullRequest
-                      className={`h-4 w-4 ${isClosed ? 'text-rose-400' : isDraft ? 'text-slate-400' : 'text-emerald-400'}`}
-                    />
+                    <GitPullRequest className="h-4 w-4 text-emerald-400" />
                   )
                 ) : (
                   <CircleDot className="h-4 w-4 text-blue-400" />
