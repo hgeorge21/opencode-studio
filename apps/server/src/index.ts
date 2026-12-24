@@ -46,9 +46,11 @@ server.on('upgrade', (req, socket, head) => {
 
   const hostId = url.searchParams.get('hostId') || 'local';
   const cwd = url.searchParams.get('cwd') || undefined;
+  const cols = Number(url.searchParams.get('cols') || 0) || undefined;
+  const rows = Number(url.searchParams.get('rows') || 0) || undefined;
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    attachTerminalSocket(ws, hostId, cwd, services.repo, services.sshManager);
+    attachTerminalSocket(ws, hostId, cwd, services.repo, services.sshManager, { cols, rows });
   });
 });
 
