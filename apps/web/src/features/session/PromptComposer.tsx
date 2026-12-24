@@ -18,6 +18,8 @@ interface PromptComposerProps {
   onSelectModel: (modelId: string | null) => void;
   running: boolean;
   sending: boolean;
+  queuedMessages?: Array<{ id: string; text: string }>;
+  onCancelQueued?: (id: string) => void;
   isMobile?: boolean;
   error?: string | null;
 }
@@ -51,6 +53,8 @@ export function PromptComposer({
   onSelectModel,
   running,
   sending,
+  queuedMessages = [],
+  onCancelQueued,
   isMobile = false,
   error,
 }: PromptComposerProps) {
@@ -137,6 +141,30 @@ export function PromptComposer({
       <div className="mx-auto max-w-4xl">
         {error && <p className="mb-1.5 px-2 text-xs text-rose-400">{error}</p>}
 
+        {queuedMessages.length > 0 && (
+          <div className="mb-2 space-y-1 px-1">
+            {queuedMessages.map((q) => (
+              <div
+                key={q.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-200"
+              >
+                <span className="truncate">
+                  <strong className="font-medium text-blue-300">Queued:</strong> {q.text}
+                </span>
+                {onCancelQueued && (
+                  <button
+                    type="button"
+                    onClick={() => onCancelQueued(q.id)}
+                    className="shrink-0 text-[11px] text-slate-400 hover:text-white"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Floating Rounded Composer Pill (overflow-visible so upward model popover renders cleanly) */}
         <form
           onSubmit={(e) => {
@@ -166,7 +194,7 @@ export function PromptComposer({
                   if (textareaRef.current) textareaRef.current.style.height = 'auto';
                 }
               }}
-              placeholder="Ask OpenCode anything..."
+              placeholder={running ? 'Queue a follow-up message...' : 'Ask OpenCode anything...'}
               className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-6 text-slate-100 placeholder-slate-500 outline-none sm:text-[14px]"
             />
           </div>
@@ -277,25 +305,24 @@ export function PromptComposer({
                 {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
               </button>
 
-              {running ? (
+              {running && (
                 <button
                   type="button"
                   onClick={onAbort}
-                  title="Stop generation"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-500 text-white shadow-md transition hover:bg-rose-400"
+                  title="Stop current generation"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-500/90 text-white shadow-md transition hover:bg-rose-400"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" />
                 </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!value.trim() || sending}
-                  title="Send prompt"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-[#3b82f6] text-white shadow-md transition hover:bg-blue-400 disabled:bg-slate-700 disabled:text-slate-400"
-                >
-                  <ArrowRight className="h-4 w-4" />
-                </button>
               )}
+              <button
+                type="submit"
+                disabled={!value.trim() || sending}
+                title={running ? 'Queue message to send next' : 'Send prompt'}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#3b82f6] text-white shadow-md transition hover:bg-blue-400 disabled:bg-slate-700 disabled:text-slate-400"
+              >
+                <ArrowRight className="h-4 w-4" />
+              </button>
             </div>
           </div>
         </form>

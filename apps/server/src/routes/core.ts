@@ -181,11 +181,15 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       return c.json({ messages: [], offline: true, error: live.error });
     }
     try {
-      const messages = await live.client.getMessages(
+      const { messages, latestIsIdle } = await live.client.getMessagesWithStatus(
         live.remoteSessionId,
         session.workspacePath ?? undefined
       );
-      return c.json({ messages, offline: false });
+      if (latestIsIdle && session.status === 'running') {
+        const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0);
+        if (updated) events.publish('session.changed', updated);
+      }
+      return c.json({ messages, offline: false, status: latestIsIdle ? 'idle' : session.status });
     } catch (err) {
       return c.json({ messages: [], offline: true, error: (err as Error).message });
     }

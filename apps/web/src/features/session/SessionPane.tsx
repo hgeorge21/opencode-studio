@@ -64,6 +64,8 @@ export function SessionPane({
   const [prompt, setPrompt] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
+  const pendingOptimisticRef = useRef<Array<{ msg: SessionMessage; text: string; sentAt: number }>>([]);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -73,7 +75,21 @@ export function SessionPane({
   const loadMessages = useCallback(async () => {
     try {
       const res = await api.getMessages(sessionId);
-      setMessages(res.messages);
+      const now = Date.now();
+      // Preserve optimistic user messages briefly until OpenCode persists them in /message
+      const serverUserTexts = new Set(
+        res.messages
+          .filter((m) => m.role === 'user')
+          .map((m) => m.parts.map((p) => p.text || '').join('').trim())
+      );
+      pendingOptimisticRef.current = pendingOptimisticRef.current.filter(
+        (item) => now - item.sentAt < 20_000 && !serverUserTexts.has(item.text)
+      );
+      const merged = [
+        ...res.messages,
+        ...pendingOptimisticRef.current.map((item) => item.msg),
+      ];
+      setMessages(merged);
       setOffline(res.offline);
       setOfflineError(res.error || null);
     } catch (err) {
@@ -146,6 +162,54 @@ export function SessionPane({
     );
   }, [providersByHost, session?.hostId]);
 
+  const dispatchPromptNow = useCallback(
+    async (text: string) => {
+      if (!session) return;
+      setSending(true);
+      setError(null);
+
+      const optimistic: SessionMessage = {
+        id: `local_${Date.now()}`,
+        sessionId: session.id,
+        role: 'user',
+        createdAt: new Date().toISOString(),
+        parts: [{ id: 'p0', type: 'text', text }],
+      };
+      pendingOptimisticRef.current = [
+        ...pendingOptimisticRef.current,
+        { msg: optimistic, text, sentAt: Date.now() },
+      ];
+      setMessages((prev) => [...prev, optimistic]);
+
+      try {
+        await api.sendPrompt(session.id, text, session.model || undefined);
+        setTimeout(() => void loadMessages(), 700);
+      } catch (err) {
+        // Remove failed optimistic bubble and restore prompt so user never loses text
+        pendingOptimisticRef.current = pendingOptimisticRef.current.filter(
+          (item) => item.msg.id !== optimistic.id
+        );
+        setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+        setPrompt((curr) => curr || text);
+        setError((err as Error).message);
+      } finally {
+        setSending(false);
+      }
+    },
+    [session, loadMessages]
+  );
+
+  // Automatically send the next queued message as soon as OpenCode finishes the current run
+  useEffect(() => {
+    if (!session || session.status === 'running' || sending || queuedMessages.length === 0) {
+      return;
+    }
+    const [next, ...rest] = queuedMessages;
+    if (!next) return;
+    setQueuedMessages(rest);
+    void dispatchPromptNow(next.text);
+  }, [session, sending, queuedMessages, dispatchPromptNow]);
+
   if (!session) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-slate-500">
@@ -158,30 +222,14 @@ export function SessionPane({
     e?.preventDefault();
     const text = prompt.trim();
     if (!text || sending) return;
-    setSending(true);
-    setError(null);
     setPrompt('');
 
-    // Optimistic local user message
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `local_${Date.now()}`,
-        sessionId: session.id,
-        role: 'user',
-        createdAt: new Date().toISOString(),
-        parts: [{ id: 'p0', type: 'text', text }],
-      },
-    ]);
-
-    try {
-      await api.sendPrompt(session.id, text, session.model || undefined);
-      setTimeout(() => void loadMessages(), 600);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setSending(false);
+    if (session.status === 'running') {
+      setQueuedMessages((prev) => [...prev, { id: `q_${Date.now()}`, text }]);
+      return;
     }
+
+    await dispatchPromptNow(text);
   };
 
   const handlePermission = async (permissionId: string, response: 'once' | 'always' | 'reject') => {
@@ -567,6 +615,10 @@ export function SessionPane({
         }}
         running={session.status === 'running'}
         sending={sending}
+        queuedMessages={queuedMessages}
+        onCancelQueued={(id) =>
+          setQueuedMessages((prev) => prev.filter((item) => item.id !== id))
+        }
         isMobile={isMobile}
         error={error}
       />

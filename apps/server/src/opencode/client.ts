@@ -198,6 +198,14 @@ export class OpenCodeHttpClient {
   }
 
   async getMessages(sessionId: string, directory?: string): Promise<SessionMessage[]> {
+    const { messages } = await this.getMessagesWithStatus(sessionId, directory);
+    return messages;
+  }
+
+  async getMessagesWithStatus(
+    sessionId: string,
+    directory?: string
+  ): Promise<{ messages: SessionMessage[]; latestIsIdle: boolean }> {
     const raw = await this.request<unknown>(
       'GET',
       `/session/${encodeURIComponent(sessionId)}/message`,
@@ -205,6 +213,9 @@ export class OpenCodeHttpClient {
       directory
     );
     const list = unwrapArray(raw, ['data', 'messages', 'items']);
+    const firstEntry = list[0] as Record<string, unknown> | undefined;
+    const latestIsIdle = Boolean(firstEntry && String(firstEntry.type ?? '') === 'idle');
+
     const normalized: SessionMessage[] = [];
     for (const entry of list) {
       const msg = normalizeOpenCodeMessage(sessionId, entry as Record<string, unknown>);
@@ -212,7 +223,7 @@ export class OpenCodeHttpClient {
     }
     // OpenCode v2 returns messages newest-first; sort chronologically oldest -> newest
     normalized.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return normalized;
+    return { messages: normalized, latestIsIdle };
   }
 
   async sendPrompt(
