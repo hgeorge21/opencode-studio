@@ -9,6 +9,7 @@ import type {
   Folder,
   Host,
   OpenCodePlugin,
+  PendingQuestion,
   ProviderInfo,
   SessionLink,
   SessionMessage,
@@ -68,9 +69,12 @@ export const api = {
   deleteSession: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
   getMessages: (sessionId: string) =>
-    apiFetch<{ messages: SessionMessage[]; offline: boolean; error?: string }>(
-      `/api/sessions/${sessionId}/messages`
-    ),
+    apiFetch<{
+      messages: SessionMessage[];
+      questions?: PendingQuestion[];
+      offline: boolean;
+      error?: string;
+    }>(`/api/sessions/${sessionId}/messages`),
   sendPrompt: (sessionId: string, text: string, model?: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/prompt`, {
       method: 'POST',
@@ -86,6 +90,15 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/permissions/${permissionId}`, {
       method: 'POST',
       body: JSON.stringify({ response }),
+    }),
+  replyQuestion: (sessionId: string, requestId: string, answers: string[][]) =>
+    apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    }),
+  rejectQuestion: (sessionId: string, requestId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/questions/${encodeURIComponent(requestId)}/reject`, {
+      method: 'POST',
     }),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diffs: Array<{ file: string; diff: string }> }>(`/api/sessions/${sessionId}/diff`),

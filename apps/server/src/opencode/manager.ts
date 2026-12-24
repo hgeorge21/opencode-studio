@@ -301,7 +301,11 @@ export class OpenCodeManager {
         ''
     );
 
-    if (event.type === 'permission.updated' || event.type === 'permission.asked') {
+    if (
+      event.type === 'permission.updated' ||
+      event.type === 'permission.asked' ||
+      event.type === 'question.asked'
+    ) {
       const session = remoteSessionId
         ? this.repo.getSessionByRemoteId(hostId, remoteSessionId)
         : null;
@@ -317,9 +321,16 @@ export class OpenCodeManager {
           hostId,
           permission: props,
         });
+        const isQuestion = event.type === 'question.asked';
         void this.push.notifyAll({
-          title: `Approval needed: ${session.title}`,
-          body: String(props.title ?? props.tool ?? 'OpenCode is waiting for tool permission.'),
+          title: isQuestion ? `Question: ${session.title}` : `Approval needed: ${session.title}`,
+          body: String(
+            props.title ??
+              props.tool ??
+              (isQuestion
+                ? 'OpenCode asked a multiple-choice question.'
+                : 'OpenCode is waiting for tool permission.')
+          ),
           url: `/session/${session.id}`,
           tag: `approval-${session.id}`,
         });

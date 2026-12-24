@@ -181,17 +181,28 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       return c.json({ messages: [], offline: true, error: live.error });
     }
     try {
-      const { messages, latestIsIdle } = await live.client.getMessagesWithStatus(
-        live.remoteSessionId,
-        session.workspacePath ?? undefined
-      );
-      if (latestIsIdle && session.status === 'running') {
+      const [{ messages, latestIsIdle }, questions] = await Promise.all([
+        live.client.getMessagesWithStatus(
+          live.remoteSessionId,
+          session.workspacePath ?? undefined
+        ),
+        live.client.listPendingQuestions(
+          live.remoteSessionId,
+          session.workspacePath ?? undefined
+        ),
+      ]);
+      if (latestIsIdle && questions.length === 0 && session.status === 'running') {
         const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0);
         if (updated) events.publish('session.changed', updated);
       }
-      return c.json({ messages, offline: false, status: latestIsIdle ? 'idle' : session.status });
+      return c.json({
+        messages,
+        questions,
+        offline: false,
+        status: latestIsIdle && questions.length === 0 ? 'idle' : session.status,
+      });
     } catch (err) {
-      return c.json({ messages: [], offline: true, error: (err as Error).message });
+      return c.json({ messages: [], questions: [], offline: true, error: (err as Error).message });
     }
   });
 
@@ -262,6 +273,36 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       permissionId,
       response,
     });
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/sessions/:id/questions/:requestId/reply', async (c) => {
+    const session = repo.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    const requestId = c.req.param('requestId');
+    const body = (await c.req.json()) as { answers?: string[][] };
+    if (!Array.isArray(body.answers)) {
+      return c.json({ error: 'answers (string[][]) is required' }, 400);
+    }
+    const client = opencodeManager.getClient(session.hostId);
+    if (!client) return c.json({ error: 'Host not connected' }, 503);
+
+    await client.replyQuestion(requestId, body.answers, session.workspacePath ?? undefined);
+    const updated = repo.updateSessionRuntimeState(session.id, 'running', 0);
+    if (updated) events.publish('session.changed', updated);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/sessions/:id/questions/:requestId/reject', async (c) => {
+    const session = repo.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    const requestId = c.req.param('requestId');
+    const client = opencodeManager.getClient(session.hostId);
+    if (!client) return c.json({ error: 'Host not connected' }, 503);
+
+    await client.rejectQuestion(requestId, session.workspacePath ?? undefined);
+    const updated = repo.updateSessionRuntimeState(session.id, 'running', 0);
+    if (updated) events.publish('session.changed', updated);
     return c.json({ ok: true });
   });
 

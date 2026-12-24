@@ -1,4 +1,4 @@
-import type { MessagePart, ProviderInfo, SessionMessage } from '@opencode-studio/shared';
+import type { MessagePart, PendingQuestion, ProviderInfo, SessionMessage } from '@opencode-studio/shared';
 
 export interface OpenCodeClientOptions {
   baseUrl: string;
@@ -303,6 +303,79 @@ export class OpenCodeHttpClient {
       { response },
       directory
     );
+  }
+
+  async listPendingQuestions(sessionId: string, directory?: string): Promise<PendingQuestion[]> {
+    for (const ep of [
+      '/question',
+      `/session/${encodeURIComponent(sessionId)}/question`,
+      '/experimental/question',
+    ]) {
+      try {
+        const raw = await this.request<unknown>('GET', ep, undefined, directory);
+        const list = unwrapArray(raw, ['data', 'questions', 'items']);
+        const out: PendingQuestion[] = [];
+        for (const item of list) {
+          const obj = item as Record<string, unknown>;
+          const reqId = String(obj.id ?? obj.requestID ?? '');
+          const sid = String(obj.sessionID ?? obj.sessionId ?? sessionId);
+          if (!reqId || (sid && sid !== sessionId)) continue;
+          const qArr = Array.isArray(obj.questions)
+            ? (obj.questions as Record<string, unknown>[])
+            : [];
+          if (qArr.length === 0) continue;
+          out.push({
+            id: reqId,
+            sessionId: sid,
+            questions: qArr.map((q) => ({
+              header: q.header ? String(q.header) : undefined,
+              question: String(q.question ?? q.header ?? 'Choose an option'),
+              multiple: Boolean(q.multiple),
+              options: Array.isArray(q.options)
+                ? (q.options as Record<string, unknown>[]).map((o) => ({
+                    label: String(o.label ?? o.value ?? ''),
+                    description: o.description ? String(o.description) : undefined,
+                  }))
+                : [],
+            })),
+          });
+        }
+        return out;
+      } catch {
+        // Try next endpoint
+      }
+    }
+    return [];
+  }
+
+  async replyQuestion(
+    requestId: string,
+    answers: string[][],
+    directory?: string
+  ): Promise<void> {
+    const encoded = encodeURIComponent(requestId);
+    const payloads = [
+      { answers },
+      { answers: answers.map((a) => ({ answer: a.join(', ') })) },
+    ];
+    let lastErr: unknown;
+    for (const body of payloads) {
+      try {
+        await this.request('POST', `/question/${encoded}/reply`, body, directory);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = (err as Error).message;
+        if (!msg.includes('(400)') && !msg.includes('InvalidRequestError')) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  async rejectQuestion(requestId: string, directory?: string): Promise<void> {
+    await this.request('POST', `/question/${encodeURIComponent(requestId)}/reject`, {}, directory);
   }
 
   async getDiff(sessionId: string, directory?: string): Promise<Array<{ file: string; diff: string }>> {

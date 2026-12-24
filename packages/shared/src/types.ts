@@ -198,6 +198,25 @@ export const SessionMessageSchema = z.object({
 });
 export type SessionMessage = z.infer<typeof SessionMessageSchema>;
 
+export const PendingQuestionItemSchema = z.object({
+  header: z.string().optional(),
+  question: z.string(),
+  multiple: z.boolean().optional(),
+  options: z.array(
+    z.object({
+      label: z.string(),
+      description: z.string().optional(),
+    })
+  ),
+});
+
+export const PendingQuestionSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  questions: z.array(PendingQuestionItemSchema),
+});
+export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;
+
 // Workspace Layouts (Desktop Dockview)
 export const WorkspaceLayoutSchema = z.object({
   id: z.string(),

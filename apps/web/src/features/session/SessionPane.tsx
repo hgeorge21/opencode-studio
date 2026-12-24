@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MessagePart, SessionLink, SessionMessage } from '@opencode-studio/shared';
+import type { MessagePart, PendingQuestion, SessionLink, SessionMessage } from '@opencode-studio/shared';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer.tsx';
 import { api } from '../../lib/api.ts';
 import { useStudio } from '../../store/studio.tsx';
@@ -23,6 +23,7 @@ import { MoveFolderSheet } from '../folders/MoveFolderSheet.tsx';
 import { LinkPickerModal } from '../github/LinkPickerModal.tsx';
 import { PrIssueBadges } from '../github/PrIssueBadges.tsx';
 import { PromptComposer } from './PromptComposer.tsx';
+import { QuestionCard } from './QuestionCard.tsx';
 import { ToolActivityGroup } from './ToolActivityGroup.tsx';
 
 interface SessionPaneProps {
@@ -59,6 +60,7 @@ export function SessionPane({
   const host = hosts.find((h) => h.id === session?.hostId);
 
   const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
   const [offline, setOffline] = useState(false);
   const [offlineError, setOfflineError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -90,6 +92,7 @@ export function SessionPane({
         ...pendingOptimisticRef.current.map((item) => item.msg),
       ];
       setMessages(merged);
+      setPendingQuestions(res.questions ?? []);
       setOffline(res.offline);
       setOfflineError(res.error || null);
     } catch (err) {
@@ -596,6 +599,22 @@ export function SessionPane({
             );
           })
         )}
+        {pendingQuestions.map((q) => (
+          <QuestionCard
+            key={q.id}
+            question={q}
+            onReply={async (requestId, answers) => {
+              await api.replyQuestion(session.id, requestId, answers);
+              setPendingQuestions((prev) => prev.filter((item) => item.id !== requestId));
+              setTimeout(() => void loadMessages(), 500);
+            }}
+            onReject={async (requestId) => {
+              await api.rejectQuestion(session.id, requestId);
+              setPendingQuestions((prev) => prev.filter((item) => item.id !== requestId));
+              setTimeout(() => void loadMessages(), 500);
+            }}
+          />
+        ))}
         <div ref={endRef} />
         </div>
       </div>
