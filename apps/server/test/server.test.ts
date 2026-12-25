@@ -1127,4 +1127,111 @@ describe('opencode-studio server core', () => {
       skills: [{ id: 'autoresearch', mention: { start: 0, end: 13, text: '/autoresearch' } }],
     });
   });
+
+  it('filters out synthetic background-result, system, skill, and switch internal messages', async () => {
+    const http = await import('node:http');
+    const mockV2 = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_v2_filter', title: 'Filter Test' }));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_v2_filter/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'm_idle', time: { created: 106 }, type: 'idle' },
+              {
+                id: 'm_asst',
+                time: { created: 105 },
+                type: 'assistant',
+                content: [{ type: 'text', text: 'Done!' }],
+              },
+              {
+                id: 'm_synth',
+                time: { created: 104 },
+                type: 'synthetic',
+                text: '<background-result kind="shell" status="completed">lots of stdout</background-result>',
+              },
+              {
+                id: 'm_sys',
+                time: { created: 103 },
+                type: 'system',
+                text: "Today's date is now: Fri Dec 25 2026",
+              },
+              {
+                id: 'm_skill',
+                time: { created: 102 },
+                type: 'skill',
+                skill: 'opencode',
+                name: 'OpenCode',
+                text: '# Huge skill body',
+              },
+              {
+                id: 'm_switch',
+                time: { created: 101 },
+                type: 'model-switched',
+                model: { id: 'gemini-4-neon', providerID: 'google-ai-plan' },
+              },
+              {
+                id: 'm_user_bg',
+                time: { created: 100 },
+                type: 'user',
+                content: [
+                  {
+                    type: 'text',
+                    text: '<background-result kind="subagent">child output</background-result>',
+                  },
+                ],
+              },
+              {
+                id: 'm_user',
+                time: { created: 99 },
+                type: 'user',
+                content: [{ type: 'text', text: 'Run tests in background' }],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Filter Test' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    const msgRes = await app.request(`/api/sessions/${session.id}/messages`);
+    expect(msgRes.status).toBe(200);
+    const body = (await msgRes.json()) as { messages: Array<{ id: string }> };
+    expect(body.messages.map((m) => m.id)).toEqual(['m_user', 'm_asst']);
+  });
 });

@@ -1166,9 +1166,21 @@ export function normalizeOpenCodeMessage(
 ): SessionMessage | null {
   const info = (entry.info as Record<string, unknown> | undefined) ?? entry;
 
-  // Skip v2 turn-status markers like { type: "idle", outcome: "succeeded" }
-  const entryType = String(info.type ?? info.role ?? '');
-  if (entryType === 'idle' || entryType === 'status' || entryType === 'heartbeat') {
+  // Skip OpenCode internal/control messages (turn status, background-result synthetic feeds,
+  // system harness updates, skill dumps, compaction markers, and switch notices).
+  const entryType = String(info.type ?? info.role ?? '').toLowerCase();
+  if (
+    entryType === 'idle' ||
+    entryType === 'status' ||
+    entryType === 'heartbeat' ||
+    entryType === 'synthetic' ||
+    entryType === 'system' ||
+    entryType === 'skill' ||
+    entryType === 'compaction' ||
+    entryType === 'agent-switched' ||
+    entryType === 'model-switched' ||
+    entryType === 'location-switched'
+  ) {
     return null;
   }
 
@@ -1265,6 +1277,8 @@ export function normalizeOpenCodeMessage(
     const rawText = String(p.text ?? p.content ?? '');
     const cleanedText = rawText
       .replace(/<(think|thought|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<background-result\b[^>]*>[\s\S]*?<\/background-result>/gi, '')
+      .replace(/<system-update\b[^>]*>[\s\S]*?<\/system-update>/gi, '')
       .trim();
     if (cleanedText) {
       parts.push({ id, type: 'text', text: cleanedText });
