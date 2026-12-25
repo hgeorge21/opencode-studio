@@ -8,6 +8,7 @@ import {
   FileDiff,
   FolderInput,
   Link2,
+  Loader2,
   MoreHorizontal,
   Pencil,
   ShieldAlert,
@@ -65,6 +66,9 @@ export function SessionPane({
   const host = hosts.find((h) => h.id === session?.hostId);
 
   const [messages, setMessages] = useState<SessionMessage[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
   const [offline, setOffline] = useState(false);
   const [offlineError, setOfflineError] = useState<string | null>(null);
@@ -86,6 +90,8 @@ export function SessionPane({
   const needsInitialScrollRef = useRef(true);
   const forceScrollNextRef = useRef(false);
   const nearBottomRef = useRef(true);
+  const hasLoadedOlderRef = useRef(false);
+  const loadingOlderRef = useRef(false);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = scrollContainerRef.current;
@@ -100,8 +106,13 @@ export function SessionPane({
   useEffect(() => {
     needsInitialScrollRef.current = true;
     nearBottomRef.current = true;
+    hasLoadedOlderRef.current = false;
+    loadingOlderRef.current = false;
     pendingOptimisticRef.current = [];
     setMessages([]);
+    setNextCursor(null);
+    setHasMore(false);
+    setLoadingOlder(false);
     setPendingQuestions([]);
     setQueuedMessages([]);
     setAttachments([]);
@@ -120,11 +131,20 @@ export function SessionPane({
       pendingOptimisticRef.current = pendingOptimisticRef.current.filter(
         (item) => now - item.sentAt < 20_000 && !serverUserTexts.has(item.text)
       );
-      const merged = [
-        ...res.messages,
-        ...pendingOptimisticRef.current.map((item) => item.msg),
-      ];
-      setMessages(merged);
+      setMessages((prev) => {
+        const latestIds = new Set(res.messages.map((m) => m.id));
+        // Preserve any older history pages the user already scrolled back to load
+        const preservedOlder = hasLoadedOlderRef.current
+          ? prev.filter((m) => !m.id.startsWith('local_') && !latestIds.has(m.id))
+          : [];
+        const combined = [...preservedOlder, ...res.messages];
+        combined.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return [...combined, ...pendingOptimisticRef.current.map((item) => item.msg)];
+      });
+      if (!hasLoadedOlderRef.current) {
+        setNextCursor(res.nextCursor ?? null);
+        setHasMore(Boolean(res.hasMore && res.nextCursor));
+      }
       setPendingQuestions(res.questions ?? []);
       setOffline(res.offline);
       setOfflineError(res.error || null);
@@ -133,6 +153,48 @@ export function SessionPane({
       setOfflineError((err as Error).message);
     }
   }, [sessionId]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!nextCursor || !hasMore || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const el = scrollContainerRef.current;
+    const prevScrollHeight = el?.scrollHeight ?? 0;
+    const prevScrollTop = el?.scrollTop ?? 0;
+    try {
+      const res = await api.getMessages(sessionId, { cursor: nextCursor, limit: 200 });
+      hasLoadedOlderRef.current = true;
+      let addedCount = 0;
+      setMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const olderNew = res.messages.filter((m) => !existingIds.has(m.id));
+        addedCount = olderNew.length;
+        if (olderNew.length === 0) return prev;
+        const optimistic = prev.filter((m) => m.id.startsWith('local_'));
+        const persisted = [...olderNew, ...prev.filter((m) => !m.id.startsWith('local_'))];
+        persisted.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return [...persisted, ...optimistic];
+      });
+      const next = res.nextCursor ?? null;
+      const more = Boolean(res.hasMore && next && addedCount > 0);
+      setNextCursor(more ? next : null);
+      setHasMore(more);
+
+      if (el && addedCount > 0) {
+        requestAnimationFrame(() => {
+          const delta = el.scrollHeight - prevScrollHeight;
+          if (delta > 0) {
+            el.scrollTop = prevScrollTop + delta;
+          }
+        });
+      }
+    } catch {
+      // Keep current state; user can retry clicking Load older messages
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [sessionId, nextCursor, hasMore]);
 
   useEffect(() => {
     void loadMessages();
@@ -587,10 +649,26 @@ export function SessionPane({
         onScroll={(e) => {
           const el = e.currentTarget;
           nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+          if (!needsInitialScrollRef.current && hasMore && !loadingOlder && el.scrollTop < 120) {
+            void loadOlderMessages();
+          }
         }}
         className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-6"
       >
         <div className="mx-auto w-full min-w-0 max-w-3xl space-y-5">
+        {hasMore && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              disabled={loadingOlder}
+              onClick={() => void loadOlderMessages()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/80 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white disabled:opacity-60"
+            >
+              {loadingOlder && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{loadingOlder ? 'Loading older messages...' : 'Load older messages'}</span>
+            </button>
+          </div>
+        )}
         {messages.length === 0 ? (
           <div className="mx-auto mt-12 max-w-md rounded-2xl border border-slate-800/90 bg-slate-900/50 p-5 text-center">
             <Sparkles className="mx-auto mb-2 h-6 w-6 text-purple-400" />

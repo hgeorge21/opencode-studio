@@ -72,13 +72,20 @@ export const api = {
     }),
   deleteSession: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${id}`, { method: 'DELETE' }),
-  getMessages: (sessionId: string) =>
-    apiFetch<{
+  getMessages: (sessionId: string, opts?: { cursor?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.cursor) params.set('cursor', opts.cursor);
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return apiFetch<{
       messages: SessionMessage[];
       questions?: PendingQuestion[];
       offline: boolean;
       error?: string;
-    }>(`/api/sessions/${sessionId}/messages`),
+      nextCursor?: string | null;
+      hasMore?: boolean;
+    }>(`/api/sessions/${sessionId}/messages${qs ? `?${qs}` : ''}`);
+  },
   sendPrompt: (
     sessionId: string,
     text: string,

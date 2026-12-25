@@ -276,7 +276,7 @@ describe('opencode-studio server core', () => {
         res.end(JSON.stringify({ id: 'ses_v2_42', title: 'v2 Session' }));
         return;
       }
-      if (req.url === '/api/session/ses_v2_42/message' && req.method === 'GET') {
+      if (req.url?.startsWith('/api/session/ses_v2_42/message') && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -421,7 +421,7 @@ describe('opencode-studio server core', () => {
         res.end(JSON.stringify({ ok: true }));
         return;
       }
-      if (req.url === '/api/session/ses_temp_sum/message' && req.method === 'GET') {
+      if (req.url?.startsWith('/api/session/ses_temp_sum/message') && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -728,7 +728,7 @@ describe('opencode-studio server core', () => {
         res.end(JSON.stringify({ id: 'ses_v2_steer', title: 'Steer Test' }));
         return;
       }
-      if (req.url === '/api/session/ses_v2_steer/message' && req.method === 'GET') {
+      if (req.url?.startsWith('/api/session/ses_v2_steer/message') && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ data: [] }));
         return;
@@ -902,5 +902,118 @@ describe('opencode-studio server core', () => {
     services.repo.updateSession(parent!.id, { folderId: null });
     await services.opencodeManager.syncHostSessions('local');
     expect(services.repo.getSession(parent!.id)?.folderId).toBeNull();
+  });
+
+  it('paginates OpenCode v2 chat history with limit and cursor', async () => {
+    const http = await import('node:http');
+    const seenUrls: string[] = [];
+
+    const mockV2 = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_v2_hist', title: 'History Test' }));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_v2_hist/message' && req.method === 'GET') {
+        seenUrls.push(req.url || '');
+        const cursor = url.searchParams.get('cursor');
+        if (!cursor) {
+          // Full page of 2 messages with next cursor
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'msg_3',
+                  time: { created: 1798000003000 },
+                  type: 'assistant',
+                  content: [{ type: 'text', text: 'Latest reply' }],
+                },
+                {
+                  id: 'msg_2',
+                  time: { created: 1798000002000 },
+                  type: 'user',
+                  content: [{ type: 'text', text: 'Second question' }],
+                },
+              ],
+              cursor: { next: 'cur_page_2' },
+            })
+          );
+          return;
+        }
+        // Final partial page (1 < limit=2) even though OpenCode still emits cursor.next
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'msg_1',
+                time: { created: 1798000001000 },
+                type: 'user',
+                content: [{ type: 'text', text: 'Very first question' }],
+              },
+            ],
+            cursor: { next: 'cur_empty_tail' },
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'History Test' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    const p1Res = await app.request(`/api/sessions/${session.id}/messages?limit=2`);
+    expect(p1Res.status).toBe(200);
+    const p1 = (await p1Res.json()) as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
+    expect(p1.messages.map((m) => m.id)).toEqual(['msg_2', 'msg_3']);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextCursor).toBe('cur_page_2');
+
+    const p2Res = await app.request(
+      `/api/sessions/${session.id}/messages?limit=2&cursor=${encodeURIComponent(p1.nextCursor!)}`
+    );
+    expect(p2Res.status).toBe(200);
+    const p2 = (await p2Res.json()) as {
+      messages: Array<{ id: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
+    expect(p2.messages.map((m) => m.id)).toEqual(['msg_1']);
+    expect(p2.hasMore).toBe(false);
+    expect(p2.nextCursor).toBeNull();
+    expect(seenUrls.some((u) => u.includes('cursor=cur_page_2'))).toBe(true);
   });
 });
