@@ -170,6 +170,26 @@ tailscale serve status
 
 ---
 
+## Tagging Folders from Spawned Agent Sessions
+
+Agents that spawn new OpenCode conversations (via `tools.opencode.session.create`, `subagent`, or OpenCode's `POST /api/session`) can automatically file them into sidebar folders (creating nested folders on demand if they don't exist yet):
+
+1. **Title tag** (works with any agent/tool): prefix the session title with `[folder:Path/To/Folder]`:
+   ```ts
+   await tools.opencode.session.create({
+     title: '[folder:Mika/ep_002] 06_packaging',
+     directory: '/home/user/projects/mika',
+     prompt: '...',
+   });
+   ```
+   OpenCode Studio strips `[folder:...]` from the displayed title (`06_packaging`) and places the session under `Mika → ep_002`.
+2. **OpenCode v2 `metadata`**: pass `metadata: { studioFolder: 'Mika/ep_002' }` (or `{ studioFolderId: 'fld_...' }`) to `POST /api/session`.
+3. **Subagent inheritance**: child sessions spawned with `parentID` automatically inherit their parent session's folder unless tagged otherwise.
+
+*(Auto-filing only applies when a session is first synced, so manually moving a session later is never overwritten.)*
+
+---
+
 ## Configuration
 
 The installer creates `~/.config/opencode-studio/env` (mode `600`). You can edit it anytime and restart the service:

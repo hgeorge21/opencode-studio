@@ -14,6 +14,7 @@ interface ManagedHostClient {
 export class OpenCodeManager {
   private readonly clients = new Map<string, ManagedHostClient>();
   private readonly autoDetectedSessions = new Set<string>();
+  private readonly syncingHosts = new Set<string>();
   private onSessionSyncedHook: ((sessionId: string) => void) | null = null;
   private onSessionTurnCompleteHook: ((sessionId: string) => void) | null = null;
   private stopped = false;
@@ -209,36 +210,85 @@ export class OpenCodeManager {
   }
 
   async syncHostSessions(hostId: string): Promise<void> {
+    if (this.syncingHosts.has(hostId)) return;
     const client = this.getClient(hostId);
     if (!client) return;
-    const remoteSessions = await client.listSessions();
-    for (const remote of remoteSessions) {
-      if (remote.title === '__studio_title_summary__') continue;
-      const createdAt = remote.time?.created
-        ? new Date(remote.time.created).toISOString()
-        : undefined;
-      const lastActivityAt = remote.time?.updated
-        ? new Date(remote.time.updated).toISOString()
-        : createdAt;
-      const meta = this.repo.upsertSession({
-        hostId,
-        opencodeSessionId: remote.id,
-        title: remote.title || 'Untitled Session',
-        workspacePath: remote.directory ?? null,
-        createdAt,
-        lastActivityAt,
-        preserveTimestamps: true,
+    this.syncingHosts.add(hostId);
+    try {
+      const remoteSessions = await client.listSessions();
+      // Sync root/parent sessions before children so child sessions can inherit parent folders
+      const ordered = [...remoteSessions].sort((a, b) => {
+        const aHasParent = a.parentId ? 1 : 0;
+        const bHasParent = b.parentId ? 1 : 0;
+        if (aHasParent !== bHasParent) return aHasParent - bHasParent;
+        return (a.time?.created ?? 0) - (b.time?.created ?? 0);
       });
-      this.events.publish('session.changed', meta);
-      if (
-        meta.workspacePath &&
-        meta.links.length === 0 &&
-        this.onSessionSyncedHook &&
-        !this.autoDetectedSessions.has(meta.id)
-      ) {
-        this.autoDetectedSessions.add(meta.id);
-        this.onSessionSyncedHook(meta.id);
+
+      let foldersChanged = false;
+      for (const remote of ordered) {
+        if (remote.title === '__studio_title_summary__') continue;
+        const existing = this.repo.getSessionByRemoteId(hostId, remote.id);
+        const rawTitle = remote.title || 'Untitled Session';
+        const parsedTag = parseFolderTagFromTitle(rawTitle);
+
+        let resolvedFolderId: string | null | undefined;
+        if (!existing) {
+          const metaFolder = resolveMetadataFolder(remote.metadata);
+          if (metaFolder.folderId) {
+            const byId = this.repo.getFolder(metaFolder.folderId);
+            if (byId) resolvedFolderId = byId.id;
+          }
+          if (!resolvedFolderId && metaFolder.folderPath) {
+            const ensured = this.repo.ensureFolderPath(metaFolder.folderPath);
+            if (ensured.folder) resolvedFolderId = ensured.folder.id;
+            if (ensured.createdAny) foldersChanged = true;
+          }
+          if (!resolvedFolderId && parsedTag.folderPath) {
+            const ensured = this.repo.ensureFolderPath(parsedTag.folderPath);
+            if (ensured.folder) resolvedFolderId = ensured.folder.id;
+            if (ensured.createdAny) foldersChanged = true;
+          }
+          if (!resolvedFolderId && remote.parentId) {
+            const parent = this.repo.getSessionByRemoteId(hostId, remote.parentId);
+            if (parent?.folderId) {
+              resolvedFolderId = parent.folderId;
+            }
+          }
+        }
+
+        const createdAt = remote.time?.created
+          ? new Date(remote.time.created).toISOString()
+          : undefined;
+        const lastActivityAt = remote.time?.updated
+          ? new Date(remote.time.updated).toISOString()
+          : createdAt;
+        const meta = this.repo.upsertSession({
+          hostId,
+          opencodeSessionId: remote.id,
+          title: parsedTag.cleanTitle || 'Untitled Session',
+          folderId: resolvedFolderId,
+          workspacePath: remote.directory ?? null,
+          createdAt,
+          lastActivityAt,
+          preserveTimestamps: true,
+        });
+        this.events.publish('session.changed', meta);
+        if (
+          meta.workspacePath &&
+          meta.links.length === 0 &&
+          this.onSessionSyncedHook &&
+          !this.autoDetectedSessions.has(meta.id)
+        ) {
+          this.autoDetectedSessions.add(meta.id);
+          this.onSessionSyncedHook(meta.id);
+        }
       }
+
+      if (foldersChanged) {
+        this.events.publish('folder.changed', { hostId });
+      }
+    } finally {
+      this.syncingHosts.delete(hostId);
     }
   }
 
@@ -438,18 +488,20 @@ export class OpenCodeManager {
       remoteSessionId
     ) {
       const session = this.repo.getSessionByRemoteId(hostId, remoteSessionId);
-      if (session) {
-        if (event.type === 'session.busy' || event.type === 'message.updated') {
-          const updated = this.repo.updateSessionRuntimeState(session.id, 'running');
-          if (updated) this.events.publish('session.changed', updated);
-        }
-        this.events.publish('session.message', {
-          sessionMetaId: session.id,
-          hostId,
-          opencodeSessionId: remoteSessionId,
-          event,
-        });
+      if (!session) {
+        void this.syncHostSessions(hostId).catch(() => {});
+        return;
       }
+      if (event.type === 'session.busy' || event.type === 'message.updated') {
+        const updated = this.repo.updateSessionRuntimeState(session.id, 'running');
+        if (updated) this.events.publish('session.changed', updated);
+      }
+      this.events.publish('session.message', {
+        sessionMetaId: session.id,
+        hostId,
+        opencodeSessionId: remoteSessionId,
+        event,
+      });
     }
   }
 
@@ -459,6 +511,36 @@ export class OpenCodeManager {
       this.unregisterHost(hostId);
     }
   }
+}
+
+export function parseFolderTagFromTitle(rawTitle: string | null | undefined): {
+  folderPath: string | null;
+  cleanTitle: string;
+} {
+  const trimmed = (rawTitle || '').trim();
+  const match = trimmed.match(/^\[folder:([^\]]+)\]\s*(.*)$/i);
+  if (!match) {
+    return { folderPath: null, cleanTitle: trimmed || 'Untitled Session' };
+  }
+  const folderPath = (match[1] || '').trim() || null;
+  const remainder = (match[2] || '').trim();
+  return {
+    folderPath,
+    cleanTitle: remainder || folderPath || 'Untitled Session',
+  };
+}
+
+function resolveMetadataFolder(metadata?: Record<string, unknown>): {
+  folderId?: string;
+  folderPath?: string;
+} {
+  if (!metadata) return {};
+  const rawId = metadata.studioFolderId ?? metadata.folderId;
+  const rawPath = metadata.studioFolder ?? metadata.folder;
+  return {
+    folderId: typeof rawId === 'string' && rawId.trim() ? rawId.trim() : undefined,
+    folderPath: typeof rawPath === 'string' && rawPath.trim() ? rawPath.trim() : undefined,
+  };
 }
 
 export function isDefaultSessionTitle(title: string | null | undefined): boolean {

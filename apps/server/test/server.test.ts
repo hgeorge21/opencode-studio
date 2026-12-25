@@ -6,6 +6,7 @@ import { createStudioApp } from '../src/app.ts';
 import { renderPromptTemplate } from '../src/automations/engine.ts';
 import type { StudioConfig } from '../src/config.ts';
 import { parseGitHubUrl, parseGitRemoteToRepo } from '../src/github/service.ts';
+import { parseFolderTagFromTitle } from '../src/opencode/manager.ts';
 import { parseJsonc } from '../src/plugins/manager.ts';
 import { parseSshConfigText } from '../src/ssh/config-parser.ts';
 
@@ -806,5 +807,100 @@ describe('opencode-studio server core', () => {
     const abortRes = await app.request(`/api/sessions/${session.id}/abort`, { method: 'POST' });
     expect(abortRes.status).toBe(200);
     expect(interrupted).toBe(true);
+  });
+
+  it('auto-files spawned agent sessions via [folder:...] title tags, metadata, and parentID inheritance', async () => {
+    expect(parseFolderTagFromTitle('[folder:Mika/ep_002] 06_packaging')).toEqual({
+      folderPath: 'Mika/ep_002',
+      cleanTitle: '06_packaging',
+    });
+    expect(parseFolderTagFromTitle('[WIP] Fix bug')).toEqual({
+      folderPath: null,
+      cleanTitle: '[WIP] Fix bug',
+    });
+
+    const http = await import('node:http');
+    const remoteSessions = [
+      // Child listed BEFORE parent to verify parent-first ordering
+      {
+        id: 'ses_child_1',
+        parentID: 'ses_parent_1',
+        title: 'Subagent worker',
+        time: { created: 1798000002000, updated: 1798000002000 },
+        location: { directory: '/home/dev/mika' },
+      },
+      {
+        id: 'ses_parent_1',
+        title: '[folder:Mika/ep_002] 06_packaging',
+        time: { created: 1798000001000, updated: 1798000001000 },
+        location: { directory: '/home/dev/mika' },
+      },
+      {
+        id: 'ses_meta_1',
+        title: 'Research run',
+        metadata: { studioFolder: 'Research/NG' },
+        time: { created: 1798000003000, updated: 1798000003000 },
+        location: { directory: '/home/dev/cosmos' },
+      },
+      {
+        id: 'ses_plain_1',
+        title: '[WIP] Regular session',
+        time: { created: 1798000004000, updated: 1798000004000 },
+        location: { directory: '/home/dev' },
+      },
+    ];
+
+    const mockV2 = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: remoteSessions }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+
+    const folders = services.repo.listFolders();
+    const mika = folders.find((f) => f.name === 'Mika' && f.parentId === null);
+    const ep002 = folders.find((f) => f.name === 'ep_002' && f.parentId === mika?.id);
+    const research = folders.find((f) => f.name === 'Research' && f.parentId === null);
+    const ng = folders.find((f) => f.name === 'NG' && f.parentId === research?.id);
+    expect(mika).toBeDefined();
+    expect(ep002).toBeDefined();
+    expect(ng).toBeDefined();
+
+    const parent = services.repo.getSessionByRemoteId('local', 'ses_parent_1');
+    const child = services.repo.getSessionByRemoteId('local', 'ses_child_1');
+    const metaSes = services.repo.getSessionByRemoteId('local', 'ses_meta_1');
+    const plain = services.repo.getSessionByRemoteId('local', 'ses_plain_1');
+
+    expect(parent?.title).toBe('06_packaging');
+    expect(parent?.folderId).toBe(ep002!.id);
+    expect(child?.folderId).toBe(ep002!.id);
+    expect(metaSes?.folderId).toBe(ng!.id);
+    expect(plain?.folderId).toBeNull();
+    expect(plain?.title).toBe('[WIP] Regular session');
+
+    // Manually moving a session to Uncategorized must not be overwritten on re-sync
+    services.repo.updateSession(parent!.id, { folderId: null });
+    await services.opencodeManager.syncHostSessions('local');
+    expect(services.repo.getSession(parent!.id)?.folderId).toBeNull();
   });
 });
