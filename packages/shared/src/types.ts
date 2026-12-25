@@ -173,6 +173,14 @@ export const PromptAttachmentSchema = z.object({
 });
 export type PromptAttachment = z.infer<typeof PromptAttachmentSchema>;
 
+export const PromptDeliveryModeSchema = z.enum(['queue', 'steer']);
+export type PromptDeliveryMode = z.infer<typeof PromptDeliveryModeSchema>;
+
+export const StudioPreferencesSchema = z.object({
+  promptDeliveryMode: PromptDeliveryModeSchema.default('queue'),
+});
+export type StudioPreferences = z.infer<typeof StudioPreferencesSchema>;
+
 export const UpdateSessionInputSchema = z.object({
   folderId: z.string().nullable().optional(),
   title: z.string().min(1).max(160).optional(),
@@ -422,6 +430,7 @@ export const StudioEventSchema = z.object({
     'link.updated',
     'automation.run',
     'plugin.changed',
+    'settings.changed',
   ]),
   timestamp: z.string(),
   payload: z.unknown(),

@@ -3,11 +3,13 @@ import {
   BarChart3,
   Bell,
   CheckCircle2,
+  Clock,
   Github,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Zap,
 } from 'lucide-react';
 import type { UsageSummary, UsageTokenBreakdown } from '@opencode-studio/shared';
 import { api } from '../../lib/api.ts';
@@ -30,7 +32,15 @@ function sumTokens(t: UsageTokenBreakdown): number {
 }
 
 export function SettingsView() {
-  const { hosts, providersByHost, githubStatus, userIdentity, refreshAll } = useStudio();
+  const {
+    hosts,
+    providersByHost,
+    githubStatus,
+    userIdentity,
+    preferences,
+    updatePreferences,
+    refreshAll,
+  } = useStudio();
   const { isIos, isStandalone } = usePwaEnvironment();
   const [ghToken, setGhToken] = useState('');
   const [pushMsg, setPushMsg] = useState<string | null>(null);
@@ -422,6 +432,68 @@ export function SettingsView() {
                 <p className="mt-1 text-[10px] text-slate-500">{p.models.length} models available</p>
               </div>
             ))}
+          </div>
+        </section>
+
+        {/* Chat & Message Delivery */}
+        <section className="rounded-2xl border border-slate-800 bg-[#121722] p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-blue-300">
+            <Zap className="h-4 w-4" />
+            <span>Message Delivery While Agent Is Running</span>
+          </div>
+          <p className="text-slate-400">
+            Choose what happens when you send a follow-up message while OpenCode is still working.
+            You can also switch modes anytime from the chat composer toolbar.
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {(
+              [
+                {
+                  id: 'queue' as const,
+                  title: 'Queue until done',
+                  desc: 'Wait for the current turn to finish, then send queued follow-ups in order.',
+                  icon: Clock,
+                },
+                {
+                  id: 'steer' as const,
+                  title: 'Send right away (Steer)',
+                  desc: "Deliver immediately before the agent's next model call, even mid-work.",
+                  icon: Zap,
+                },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = preferences.promptDeliveryMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void updatePreferences({ promptDeliveryMode: opt.id })}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+                    active
+                      ? 'border-blue-500/60 bg-blue-500/15 text-slate-100'
+                      : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700 hover:bg-slate-900'
+                  }`}
+                >
+                  <Icon
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      active ? 'text-blue-400' : 'text-slate-500'
+                    }`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>{opt.title}</span>
+                      {active && (
+                        <span className="rounded-full bg-blue-500/25 px-2 py-0.5 text-[10px] font-semibold text-blue-300">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{opt.desc}</p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
 

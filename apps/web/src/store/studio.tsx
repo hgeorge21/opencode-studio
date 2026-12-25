@@ -7,6 +7,7 @@ import type {
   ProviderInfo,
   SessionMeta,
   StudioEvent,
+  StudioPreferences,
   WorkspaceLayout,
 } from '@opencode-studio/shared';
 import { api, connectStudioEvents } from '../lib/api.ts';
@@ -22,6 +23,8 @@ interface StudioContextValue {
   providersByHost: Record<string, ProviderInfo[]>;
   githubStatus: { configured: boolean; user?: string; source?: string };
   userIdentity: { userLogin: string; userName: string; viaTailscale: boolean };
+  preferences: StudioPreferences;
+  updatePreferences: (patch: Partial<StudioPreferences>) => Promise<void>;
   selectedSessionId: string | null;
   setSelectedSessionId: (id: string | null) => void;
   lastEvent: StudioEvent | null;
@@ -51,6 +54,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     userName: 'Local',
     viaTailscale: false,
   });
+  const [preferences, setPreferences] = useState<StudioPreferences>({
+    promptDeliveryMode: 'queue',
+  });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [lastEvent, setLastEvent] = useState<StudioEvent | null>(null);
 
@@ -76,9 +82,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setProvidersByHost((prev) => ({ ...prev, [hostId]: pRes.providers }));
   }, []);
 
+  const updatePreferences = useCallback(async (patch: Partial<StudioPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...patch }));
+    const res = await api.updateSettings(patch);
+    setPreferences(res.preferences);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
-      const [fRes, sRes, hRes, aRes, lRes, ghRes, meRes, pRes] = await Promise.all([
+      const [fRes, sRes, hRes, aRes, lRes, ghRes, meRes, pRes, prefRes] = await Promise.all([
         api.listFolders(),
         api.listSessions(true),
         api.listHosts(),
@@ -87,6 +99,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         api.getGitHubStatus(),
         api.getMe(),
         api.listHostProviders('local'),
+        api.getSettings().catch(() => ({ preferences: { promptDeliveryMode: 'queue' as const } })),
       ]);
       setFolders(fRes.folders);
       setSessions(sRes.sessions);
@@ -97,6 +110,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setGithubStatus(ghRes);
       setUserIdentity(meRes.auth);
       setProvidersByHost((prev) => ({ ...prev, local: pRes.providers }));
+      setPreferences(prefRes.preferences);
 
       // Support deep-link from iPhone Push notification: /session/<id>
       const deepMatch = window.location.pathname.match(/^\/session\/([^/]+)/);
@@ -123,6 +137,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         void refreshHosts();
       } else if (event.type === 'automation.run') {
         void refreshAutomations();
+      } else if (event.type === 'settings.changed' && event.payload && typeof event.payload === 'object') {
+        const next = event.payload as Partial<StudioPreferences>;
+        if (next.promptDeliveryMode === 'queue' || next.promptDeliveryMode === 'steer') {
+          setPreferences((prev) => ({ ...prev, promptDeliveryMode: next.promptDeliveryMode! }));
+        }
       }
     });
   }, [refreshFoldersAndSessions, refreshHosts, refreshAutomations]);
@@ -139,6 +158,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       providersByHost,
       githubStatus,
       userIdentity,
+      preferences,
+      updatePreferences,
       selectedSessionId,
       setSelectedSessionId,
       lastEvent,
@@ -159,6 +180,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       providersByHost,
       githubStatus,
       userIdentity,
+      preferences,
+      updatePreferences,
       selectedSessionId,
       lastEvent,
       refreshAll,

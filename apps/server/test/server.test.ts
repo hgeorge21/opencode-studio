@@ -705,4 +705,106 @@ describe('opencode-studio server core', () => {
     });
     expect(unchanged).toHaveLength(0);
   });
+
+  it('persists prompt delivery mode setting and forwards delivery + v2 interrupt', async () => {
+    const http = await import('node:http');
+    let lastPromptBody: Record<string, unknown> | null = null;
+    let interrupted = false;
+
+    const mockV2 = http.createServer((req, res) => {
+      if (req.url === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === '/api/session' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_v2_steer', title: 'Steer Test' }));
+        return;
+      }
+      if (req.url === '/api/session/ses_v2_steer/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url === '/api/session/ses_v2_steer/prompt' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c.toString()));
+        req.on('end', () => {
+          lastPromptBody = JSON.parse(raw) as Record<string, unknown>;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      if (req.url === '/api/session/ses_v2_steer/interrupt' && req.method === 'POST') {
+        interrupted = true;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ interrupted: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    // 1) Default setting is queue, can update to steer, rejects invalid values
+    const get1 = await app.request('/api/settings');
+    expect(get1.status).toBe(200);
+    expect(await get1.json()).toEqual({ preferences: { promptDeliveryMode: 'queue' } });
+
+    const put1 = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promptDeliveryMode: 'steer' }),
+    });
+    expect(put1.status).toBe(200);
+    expect(await put1.json()).toEqual({ preferences: { promptDeliveryMode: 'steer' } });
+
+    const get2 = await app.request('/api/settings');
+    expect(await get2.json()).toEqual({ preferences: { promptDeliveryMode: 'steer' } });
+
+    const badPut = await app.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promptDeliveryMode: 'invalid' }),
+    });
+    expect(badPut.status).toBe(400);
+
+    // 2) Prompt forwards delivery="steer" to OpenCode v2 and abort hits /interrupt
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hostId: 'local', title: 'Steer Test' }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    const pRes = await app.request(`/api/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Change direction now', delivery: 'steer' }),
+    });
+    expect(pRes.status).toBe(200);
+    expect(lastPromptBody).toMatchObject({ text: 'Change direction now', delivery: 'steer' });
+
+    const abortRes = await app.request(`/api/sessions/${session.id}/abort`, { method: 'POST' });
+    expect(abortRes.status).toBe(200);
+    expect(interrupted).toBe(true);
+  });
 });

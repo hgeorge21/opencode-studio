@@ -278,6 +278,7 @@ export class OpenCodeHttpClient {
       directory?: string;
       async?: boolean;
       files?: PromptAttachment[];
+      delivery?: 'steer' | 'queue';
     }
   ): Promise<unknown> {
     const modelObj = parseModelRef(opts?.model);
@@ -285,6 +286,9 @@ export class OpenCodeHttpClient {
     const safeText = text.trim() || (attachments.length > 0 ? 'See attached image.' : '');
 
     const v2Body: Record<string, unknown> = { text: safeText };
+    if (opts?.delivery) {
+      v2Body.delivery = opts.delivery;
+    }
     if (attachments.length > 0) {
       v2Body.files = attachments.map((f) => ({
         uri: f.dataUrl,
@@ -344,7 +348,27 @@ export class OpenCodeHttpClient {
   }
 
   async abortSession(sessionId: string, directory?: string): Promise<void> {
-    await this.request('POST', `/session/${encodeURIComponent(sessionId)}/abort`, {}, directory);
+    const encoded = encodeURIComponent(sessionId);
+    const prefix = await this.ensurePrefix();
+    const endpoints =
+      prefix === '/api'
+        ? [`/api/session/${encoded}/interrupt`, `/api/session/${encoded}/abort`]
+        : [`/session/${encoded}/abort`, `/api/session/${encoded}/interrupt`];
+
+    let lastErr: unknown;
+    for (const ep of endpoints) {
+      try {
+        await this.requestRaw('POST', ep, {}, directory);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = (err as Error).message;
+        if (!msg.includes('(404)') && !msg.includes('(405)')) {
+          throw err;
+        }
+      }
+    }
+    if (lastErr) throw lastErr;
   }
 
   async respondPermission(
