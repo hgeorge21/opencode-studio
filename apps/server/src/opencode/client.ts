@@ -2,8 +2,10 @@ import type {
   MessagePart,
   PendingQuestion,
   PromptAttachment,
+  PromptSkillAttachment,
   ProviderInfo,
   SessionMessage,
+  SkillInfo,
   UsageModelStats,
   UsageSummary,
   UsageTokenBreakdown,
@@ -58,14 +60,17 @@ export class OpenCodeHttpClient {
     directory?: string
   ): Promise<T> {
     const url = new URL(`${this.baseUrl}${fullPath}`);
+    const extraHeaders: Record<string, string> = {};
     if (directory) {
       url.searchParams.set('directory', directory);
+      extraHeaders['x-opencode-directory'] = directory;
+    }
+    if (body !== undefined) {
+      extraHeaders['Content-Type'] = 'application/json';
     }
     const res = await fetch(url, {
       method,
-      headers: this.headers(
-        body !== undefined ? { 'Content-Type': 'application/json' } : undefined
-      ),
+      headers: this.headers(Object.keys(extraHeaders).length > 0 ? extraHeaders : undefined),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),
     });
@@ -333,16 +338,24 @@ export class OpenCodeHttpClient {
       directory?: string;
       async?: boolean;
       files?: PromptAttachment[];
+      skills?: PromptSkillAttachment[];
       delivery?: 'steer' | 'queue';
     }
   ): Promise<unknown> {
     const modelObj = parseModelRef(opts?.model);
     const attachments = (opts?.files ?? []).filter((f) => f.dataUrl?.startsWith('data:'));
+    const skills = (opts?.skills ?? []).filter((s) => Boolean(s.id?.trim()));
     const safeText = text.trim() || (attachments.length > 0 ? 'See attached image.' : '');
 
     const v2Body: Record<string, unknown> = { text: safeText };
     if (opts?.delivery) {
       v2Body.delivery = opts.delivery;
+    }
+    if (skills.length > 0) {
+      v2Body.skills = skills.map((s) => ({
+        id: s.id,
+        ...(s.mention ? { mention: s.mention } : {}),
+      }));
     }
     if (attachments.length > 0) {
       v2Body.files = attachments.map((f) => ({
@@ -623,6 +636,40 @@ export class OpenCodeHttpClient {
 
   async patchConfig(patch: Record<string, unknown>, directory?: string): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>('PATCH', '/config', patch, directory);
+  }
+
+  async listSkills(directory?: string): Promise<SkillInfo[]> {
+    for (const ep of ['/skill', '/skills']) {
+      try {
+        const raw = await this.request<unknown>('GET', ep, undefined, directory);
+        const list = unwrapArray(raw, ['data', 'skills', 'items']);
+        const seen = new Set<string>();
+        const parsed: SkillInfo[] = [];
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const obj = item as Record<string, unknown>;
+          const id = String(obj.id ?? obj.name ?? '').trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          parsed.push({
+            id,
+            name: String(obj.name ?? id),
+            description: typeof obj.description === 'string' ? obj.description : undefined,
+            path: typeof obj.path === 'string' ? obj.path : undefined,
+          });
+        }
+        // Prioritize project/local skills over built-in `skill://` skills, alphabetically within each group
+        return parsed.sort((a, b) => {
+          const aBuiltin = a.path?.startsWith('skill://') ? 1 : 0;
+          const bBuiltin = b.path?.startsWith('skill://') ? 1 : 0;
+          if (aBuiltin !== bBuiltin) return aBuiltin - bBuiltin;
+          return a.id.localeCompare(b.id);
+        });
+      } catch {
+        // Try next skill endpoint
+      }
+    }
+    return [];
   }
 
   async listProviders(): Promise<ProviderInfo[]> {

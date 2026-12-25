@@ -17,7 +17,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MessagePart, PendingQuestion, SessionLink, SessionMessage } from '@opencode-studio/shared';
+import type {
+  MessagePart,
+  PendingQuestion,
+  PromptSkillAttachment,
+  SessionLink,
+  SessionMessage,
+  SkillInfo,
+} from '@opencode-studio/shared';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer.tsx';
 import { api } from '../../lib/api.ts';
 import { useStudio } from '../../store/studio.tsx';
@@ -70,6 +77,7 @@ export function SessionPane({
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [offline, setOffline] = useState(false);
   const [offlineError, setOfflineError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
@@ -206,6 +214,21 @@ export function SessionPane({
     }
   }, [session?.hostId, providersByHost, refreshProviders]);
 
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listSessionSkills(sessionId)
+      .then((res) => {
+        if (!cancelled) setSkills(res.skills);
+      })
+      .catch(() => {
+        if (!cancelled) setSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, session?.hostId, session?.workspacePath, host?.status]);
+
   // Refresh messages whenever SSE signals updates for this session
   useEffect(() => {
     if (!lastEvent) return;
@@ -337,12 +360,39 @@ export function SessionPane({
       setMessages((prev) => [...prev, optimistic]);
 
       try {
+        const skillAttachments: PromptSkillAttachment[] = [];
+        if (safeText && skills.length > 0) {
+          const byId = new Map(skills.map((s) => [s.id.toLowerCase(), s]));
+          const seenIds = new Set<string>();
+          const re = /(^|\s)(\/([A-Za-z0-9_.:-]+))(?=\s|$)/g;
+          for (const match of safeText.matchAll(re)) {
+            const lead = match[1] || '';
+            const token = match[2] || '';
+            const idLower = (match[3] || '').toLowerCase();
+            const matchedSkill = byId.get(idLower);
+            if (matchedSkill && !seenIds.has(matchedSkill.id)) {
+              seenIds.add(matchedSkill.id);
+              const start = (match.index ?? 0) + lead.length;
+              skillAttachments.push({
+                id: matchedSkill.id,
+                name: matchedSkill.name,
+                mention: {
+                  start,
+                  end: start + token.length,
+                  text: token,
+                },
+              });
+            }
+          }
+        }
+
         await api.sendPrompt(
           session.id,
           safeText,
           session.model || undefined,
           files.map(({ name, mime, dataUrl }) => ({ name, mime, dataUrl })),
-          delivery
+          delivery,
+          skillAttachments
         );
         setTimeout(() => void loadMessages(), 700);
       } catch (err) {
@@ -358,7 +408,7 @@ export function SessionPane({
         setSending(false);
       }
     },
-    [session, loadMessages]
+    [session, loadMessages, skills]
   );
 
   // Automatically send the next queued message as soon as OpenCode finishes the current run
@@ -877,6 +927,7 @@ export function SessionPane({
         onAddAttachments={(items) => setAttachments((prev) => [...prev, ...items])}
         onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
         models={allModels}
+        skills={skills}
         selectedModel={session.model || ''}
         onSelectModel={async (modelId) => {
           await api.updateSession(session.id, { model: modelId });

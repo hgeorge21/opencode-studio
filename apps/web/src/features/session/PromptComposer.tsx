@@ -8,11 +8,12 @@ import {
   Mic,
   MicOff,
   Plus,
+  Sparkles,
   Square,
   X,
   Zap,
 } from 'lucide-react';
-import type { PromptAttachment, PromptDeliveryMode } from '@opencode-studio/shared';
+import type { PromptAttachment, PromptDeliveryMode, SkillInfo } from '@opencode-studio/shared';
 
 export interface ComposerAttachment extends PromptAttachment {
   id: string;
@@ -34,6 +35,7 @@ interface PromptComposerProps {
   onAddAttachments?: (items: ComposerAttachment[]) => void;
   onRemoveAttachment?: (id: string) => void;
   models: ComposerModelOption[];
+  skills?: SkillInfo[];
   selectedModel: string;
   onSelectModel: (modelId: string | null) => void;
   running: boolean;
@@ -101,6 +103,7 @@ export function PromptComposer({
   onAddAttachments,
   onRemoveAttachment,
   models,
+  skills = [],
   selectedModel,
   onSelectModel,
   running,
@@ -119,6 +122,99 @@ export function PromptComposer({
   const [listening, setListening] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [draggingImages, setDraggingImages] = useState(false);
+  const [cursorPos, setCursorPos] = useState(0);
+  const [activeSkillIndex, setActiveSkillIndex] = useState(0);
+  const [dismissedSlashKey, setDismissedSlashKey] = useState<string | null>(null);
+
+  // Detect `/skill-query` token right before the cursor (at start of input or after whitespace)
+  const slashMatch = useMemo(() => {
+    if (skills.length === 0) return null;
+    const clampedPos = Math.min(cursorPos, value.length);
+    const before = value.slice(0, clampedPos);
+    const m = before.match(/(^|\s)\/([A-Za-z0-9_.:-]*)$/);
+    if (!m) return null;
+    const prefixWs = m[1] || '';
+    const query = m[2] || '';
+    const start = clampedPos - query.length - 1;
+    const key = `${start}:${query}`;
+    if (dismissedSlashKey === key) return null;
+    return { start, end: clampedPos, query, key, hasLeadingWs: prefixWs.length > 0 };
+  }, [value, cursorPos, skills.length, dismissedSlashKey]);
+
+  const matchingSkills = useMemo(() => {
+    if (!slashMatch) return [];
+    const q = slashMatch.query.toLowerCase();
+    const list = !q
+      ? skills
+      : skills.filter(
+          (s) =>
+            s.id.toLowerCase().includes(q) ||
+            s.name.toLowerCase().includes(q) ||
+            (s.description || '').toLowerCase().includes(q)
+        );
+    if (!q) return list.slice(0, 12);
+    return [...list]
+      .sort((a, b) => {
+        const aPrefix = a.id.toLowerCase().startsWith(q) || a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bPrefix = b.id.toLowerCase().startsWith(q) || b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, 12);
+  }, [slashMatch, skills]);
+
+  const skillMenuOpen = Boolean(slashMatch && matchingSkills.length > 0);
+
+  useEffect(() => {
+    setActiveSkillIndex(0);
+  }, [slashMatch?.query, matchingSkills.length]);
+
+  // Active skill mentions currently present in draft text (rendered as removable chips)
+  const referencedSkills = useMemo(() => {
+    if (skills.length === 0 || !value.includes('/')) return [];
+    const byId = new Map(skills.map((s) => [s.id.toLowerCase(), s]));
+    const found: SkillInfo[] = [];
+    const seen = new Set<string>();
+    const re = /(?:^|\s)\/([A-Za-z0-9_.:-]+)(?=\s|$)/g;
+    for (const match of value.matchAll(re)) {
+      const token = (match[1] || '').toLowerCase();
+      const skill = byId.get(token);
+      if (skill && !seen.has(skill.id)) {
+        seen.add(skill.id);
+        found.push(skill);
+      }
+    }
+    return found;
+  }, [value, skills]);
+
+  const insertSkillCompletion = (skill: SkillInfo) => {
+    if (!slashMatch) return;
+    const before = value.slice(0, slashMatch.start);
+    const after = value.slice(slashMatch.end);
+    const needsTrailingSpace = !after.startsWith(' ');
+    const inserted = `/${skill.id}${needsTrailingSpace ? ' ' : ''}`;
+    const nextValue = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+    setDismissedSlashKey(null);
+    onChange(nextValue);
+    setCursorPos(nextCursor);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const removeSkillMention = (skillId: string) => {
+    const escaped = skillId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const next = value
+      .replace(new RegExp(`(^|\\s)\\/${escaped}(?=\\s|$)`, 'gi'), '$1')
+      .replace(/^\s+/, '')
+      .replace(/\s{2,}/g, ' ');
+    onChange(next);
+  };
 
   // Keep textarea height synced to value (resets back to compact 1-line height after submit on mobile & desktop)
   useEffect(() => {
@@ -312,6 +408,82 @@ export function PromptComposer({
           {/* Subtle top frost/glow highlight */}
           <div className="pointer-events-none absolute inset-x-4 top-0 h-[1px] bg-gradient-to-r from-transparent via-slate-300/35 to-transparent" />
 
+          {/* Slash Skill Autocomplete Popover */}
+          {skillMenuOpen && (
+            <div className="absolute inset-x-0 bottom-full z-50 mb-2 max-h-60 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141925] p-1.5 shadow-2xl">
+              <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <span className="inline-flex items-center gap-1">
+                  <Sparkles className="h-3 w-3 text-purple-400" />
+                  Skills
+                </span>
+                {!isMobile && <span className="font-normal normal-case">↑↓ · Tab/Enter · Esc</span>}
+              </div>
+              {matchingSkills.map((skill, idx) => {
+                const active = idx === activeSkillIndex;
+                const isBuiltin = Boolean(skill.path?.startsWith('skill://'));
+                return (
+                  <button
+                    key={skill.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertSkillCompletion(skill);
+                    }}
+                    onMouseEnter={() => setActiveSkillIndex(idx)}
+                    className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                      active
+                        ? 'bg-purple-500/20 text-purple-100 ring-1 ring-purple-500/40'
+                        : 'text-slate-200 hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-purple-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-medium text-purple-200">/{skill.id}</span>
+                        {skill.name && skill.name.toLowerCase() !== skill.id.toLowerCase() && (
+                          <span className="truncate text-[11px] text-slate-400">{skill.name}</span>
+                        )}
+                        {!isBuiltin && (
+                          <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.2 text-[9px] font-medium uppercase text-emerald-300">
+                            project
+                          </span>
+                        )}
+                      </div>
+                      {skill.description && (
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">
+                          {skill.description}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Active Skill Chips */}
+          {referencedSkills.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3.5 pt-2.5 sm:px-4">
+              {referencedSkills.map((skill) => (
+                <span
+                  key={skill.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-purple-500/40 bg-purple-500/15 px-2 py-0.5 text-[11px] font-medium text-purple-200"
+                >
+                  <Sparkles className="h-2.5 w-2.5 text-purple-300" />
+                  <span className="font-mono">/{skill.id}</span>
+                  <button
+                    type="button"
+                    title={`Remove /${skill.id}`}
+                    onClick={() => removeSkillMention(skill.id)}
+                    className="ml-0.5 text-purple-300/70 hover:text-white"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
           {/* Pasted / Attached Image Thumbnails */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 px-4 pt-3">
@@ -349,9 +521,44 @@ export function PromptComposer({
               value={value}
               onPaste={handlePaste}
               onChange={(e) => {
+                setDismissedSlashKey(null);
+                setCursorPos(e.target.selectionStart ?? e.target.value.length);
                 onChange(e.target.value);
               }}
+              onClick={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? value.length);
+              }}
+              onKeyUp={(e) => {
+                setCursorPos(e.currentTarget.selectionStart ?? value.length);
+              }}
               onKeyDown={(e) => {
+                if (skillMenuOpen) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setActiveSkillIndex((i) => (i + 1) % matchingSkills.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setActiveSkillIndex(
+                      (i) => (i - 1 + matchingSkills.length) % matchingSkills.length
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    const chosen = matchingSkills[activeSkillIndex];
+                    if (chosen) {
+                      e.preventDefault();
+                      insertSkillCompletion(chosen);
+                      return;
+                    }
+                  }
+                  if (e.key === 'Escape' && slashMatch) {
+                    e.preventDefault();
+                    setDismissedSlashKey(slashMatch.key);
+                    return;
+                  }
+                }
                 if (!isMobile && e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   onSend();
@@ -432,7 +639,7 @@ export function PromptComposer({
                 </button>
 
                 {menuOpen && (
-                  <div className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141925] p-1.5 shadow-2xl">
+                  <div className="absolute bottom-full left-0 z-50 mb-2 max-h-[min(18rem,calc(100dvh-13rem))] w-64 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141925] p-1.5 shadow-2xl">
                     <button
                       type="button"
                       onClick={() => {

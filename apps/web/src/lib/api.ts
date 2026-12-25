@@ -12,10 +12,12 @@ import type {
   PendingQuestion,
   PromptAttachment,
   PromptDeliveryMode,
+  PromptSkillAttachment,
   ProviderInfo,
   SessionLink,
   SessionMessage,
   SessionMeta,
+  SkillInfo,
   StudioEvent,
   StudioPreferences,
   UpdateFolderInput,
@@ -91,7 +93,8 @@ export const api = {
     text: string,
     model?: string,
     files?: PromptAttachment[],
-    delivery?: PromptDeliveryMode
+    delivery?: PromptDeliveryMode,
+    skills?: PromptSkillAttachment[]
   ) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/prompt`, {
       method: 'POST',
@@ -100,8 +103,11 @@ export const api = {
         model,
         ...(files && files.length > 0 ? { files } : {}),
         ...(delivery ? { delivery } : {}),
+        ...(skills && skills.length > 0 ? { skills } : {}),
       }),
     }),
+  listSessionSkills: (sessionId: string) =>
+    apiFetch<{ skills: SkillInfo[] }>(`/api/sessions/${sessionId}/skills`),
   abortSession: (sessionId: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/abort`, { method: 'POST' }),
   respondPermission: (
