@@ -5,6 +5,7 @@ import {
   CreateSessionInputSchema,
   CreateSessionLinkInputSchema,
   PromptAttachmentSchema,
+  PromptDeliveryModeSchema,
   PushSubscriptionInputSchema,
   UpdateFolderInputSchema,
   UpdateSessionInputSchema,
@@ -246,7 +247,10 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       text?: string;
       model?: string;
       files?: unknown[];
+      delivery?: unknown;
     };
+    const delivery =
+      body.delivery !== undefined ? PromptDeliveryModeSchema.parse(body.delivery) : undefined;
     const text = (body.text || '').trim();
     const files = Array.isArray(body.files)
       ? body.files.map((f) => PromptAttachmentSchema.parse(f))
@@ -290,6 +294,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       directory: session.workspacePath ?? undefined,
       async: true,
       files,
+      delivery,
     });
 
     if (shouldAutoSummarize) {

@@ -3,15 +3,16 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  Clock,
   ImagePlus,
   Mic,
   MicOff,
   Plus,
-  Shield,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
-import type { PromptAttachment } from '@opencode-studio/shared';
+import type { PromptAttachment, PromptDeliveryMode } from '@opencode-studio/shared';
 
 export interface ComposerAttachment extends PromptAttachment {
   id: string;
@@ -37,8 +38,11 @@ interface PromptComposerProps {
   onSelectModel: (modelId: string | null) => void;
   running: boolean;
   sending: boolean;
+  deliveryMode?: PromptDeliveryMode;
+  onChangeDeliveryMode?: (mode: PromptDeliveryMode) => void;
   queuedMessages?: Array<{ id: string; text: string; attachmentCount?: number }>;
   onCancelQueued?: (id: string) => void;
+  onSendQueuedNow?: (id: string) => void;
   isMobile?: boolean;
   error?: string | null;
 }
@@ -101,18 +105,30 @@ export function PromptComposer({
   onSelectModel,
   running,
   sending,
+  deliveryMode = 'queue',
+  onChangeDeliveryMode,
   queuedMessages = [],
   onCancelQueued,
+  onSendQueuedNow,
   isMobile = false,
   error,
 }: PromptComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [autoMode, setAutoMode] = useState<'Auto' | 'Ask'>('Auto');
   const [listening, setListening] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [draggingImages, setDraggingImages] = useState(false);
+
+  // Keep textarea height synced to value (resets back to compact 1-line height after submit on mobile & desktop)
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (value) {
+      el.style.height = `${Math.min(el.scrollHeight, isMobile ? 112 : 160)}px`;
+    }
+  }, [value, isMobile]);
 
   const ingestImageFiles = async (files: File[]) => {
     if (!onAddAttachments || files.length === 0) return;
@@ -237,15 +253,28 @@ export function PromptComposer({
                   {q.text || (q.attachmentCount ? `[${q.attachmentCount} image${q.attachmentCount > 1 ? 's' : ''}]` : '')}
                   {q.text && q.attachmentCount ? ` (+${q.attachmentCount} img)` : ''}
                 </span>
-                {onCancelQueued && (
-                  <button
-                    type="button"
-                    onClick={() => onCancelQueued(q.id)}
-                    className="shrink-0 text-[11px] text-slate-400 hover:text-white"
-                  >
-                    Remove
-                  </button>
-                )}
+                <div className="flex shrink-0 items-center gap-2">
+                  {onSendQueuedNow && (
+                    <button
+                      type="button"
+                      onClick={() => onSendQueuedNow(q.id)}
+                      className="inline-flex items-center gap-1 rounded-md bg-blue-500/20 px-1.5 py-0.5 text-[11px] font-medium text-blue-200 hover:bg-blue-500/35 hover:text-white"
+                      title="Send right away (steer)"
+                    >
+                      <Zap className="h-2.5 w-2.5" />
+                      Send now
+                    </button>
+                  )}
+                  {onCancelQueued && (
+                    <button
+                      type="button"
+                      onClick={() => onCancelQueued(q.id)}
+                      className="text-[11px] text-slate-400 hover:text-white"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -313,7 +342,7 @@ export function PromptComposer({
           )}
 
           {/* Textarea */}
-          <div className="px-4 pb-1 pt-3">
+          <div className="px-3.5 pb-0.5 pt-2.5 sm:px-4 sm:pb-1 sm:pt-3">
             <textarea
               ref={textareaRef}
               rows={1}
@@ -321,22 +350,27 @@ export function PromptComposer({
               onPaste={handlePaste}
               onChange={(e) => {
                 onChange(e.target.value);
-                e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
               }}
               onKeyDown={(e) => {
                 if (!isMobile && e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   onSend();
-                  if (textareaRef.current) textareaRef.current.style.height = 'auto';
                 }
               }}
               placeholder={
-                running
-                  ? 'Queue a follow-up message or paste an image...'
-                  : 'Ask OpenCode anything or paste an image...'
+                isMobile
+                  ? running
+                    ? deliveryMode === 'steer'
+                      ? 'Steer agent right away...'
+                      : 'Queue follow-up...'
+                    : 'Ask OpenCode...'
+                  : running
+                    ? deliveryMode === 'steer'
+                      ? 'Send right away to steer the agent...'
+                      : 'Queue a follow-up message or paste an image...'
+                    : 'Ask OpenCode anything or paste an image...'
               }
-              className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[16px] leading-6 text-slate-100 placeholder-slate-500 outline-none sm:text-[14px]"
+              className="max-h-28 min-h-[24px] w-full resize-none bg-transparent text-[16px] leading-6 text-slate-100 placeholder-slate-500 outline-none sm:max-h-40 sm:min-h-[26px] sm:text-[14px]"
             />
           </div>
 
@@ -448,17 +482,38 @@ export function PromptComposer({
               </div>
             </div>
 
-            {/* Right: Mode toggle, Mic, Circular Blue Send */}
+            {/* Right: Delivery mode toggle (Queue vs Steer), Mic, Abort, Send */}
             <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                title="Approval mode"
-                onClick={() => setAutoMode((m) => (m === 'Auto' ? 'Ask' : 'Auto'))}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-400 transition hover:bg-slate-800/80 hover:text-slate-200"
-              >
-                <Shield className="h-3.5 w-3.5" />
-                <span>{autoMode}</span>
-              </button>
+              {onChangeDeliveryMode && (
+                <button
+                  type="button"
+                  title={
+                    deliveryMode === 'steer'
+                      ? 'Send right away while running (click to switch to Queue)'
+                      : 'Queue messages while running (click to switch to Send right away)'
+                  }
+                  onClick={() =>
+                    onChangeDeliveryMode(deliveryMode === 'steer' ? 'queue' : 'steer')
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                    deliveryMode === 'steer'
+                      ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/35 hover:bg-cyan-500/25'
+                      : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
+                  }`}
+                >
+                  {deliveryMode === 'steer' ? (
+                    <>
+                      <Zap className="h-3 w-3" />
+                      <span>Now</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3 w-3" />
+                      <span>Queue</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -486,7 +541,13 @@ export function PromptComposer({
               <button
                 type="submit"
                 disabled={(!value.trim() && attachments.length === 0) || sending}
-                title={running ? 'Queue message to send next' : 'Send prompt'}
+                title={
+                  running
+                    ? deliveryMode === 'steer'
+                      ? 'Send right away (steer)'
+                      : 'Queue message to send next'
+                    : 'Send prompt'
+                }
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-[#3b82f6] text-white shadow-md transition hover:bg-blue-400 disabled:bg-slate-700 disabled:text-slate-400"
               >
                 <ArrowRight className="h-4 w-4" />

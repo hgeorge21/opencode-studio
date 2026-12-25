@@ -11,11 +11,13 @@ import type {
   OpenCodePlugin,
   PendingQuestion,
   PromptAttachment,
+  PromptDeliveryMode,
   ProviderInfo,
   SessionLink,
   SessionMessage,
   SessionMeta,
   StudioEvent,
+  StudioPreferences,
   UpdateFolderInput,
   UpdateSessionInput,
   UsageSummary,
@@ -81,11 +83,17 @@ export const api = {
     sessionId: string,
     text: string,
     model?: string,
-    files?: PromptAttachment[]
+    files?: PromptAttachment[],
+    delivery?: PromptDeliveryMode
   ) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/prompt`, {
       method: 'POST',
-      body: JSON.stringify({ text, model, ...(files && files.length > 0 ? { files } : {}) }),
+      body: JSON.stringify({
+        text,
+        model,
+        ...(files && files.length > 0 ? { files } : {}),
+        ...(delivery ? { delivery } : {}),
+      }),
     }),
   abortSession: (sessionId: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}/abort`, { method: 'POST' }),
@@ -124,6 +132,14 @@ export const api = {
     ),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diffs: Array<{ file: string; diff: string }> }>(`/api/sessions/${sessionId}/diff`),
+
+  // Studio Preferences
+  getSettings: () => apiFetch<{ preferences: StudioPreferences }>('/api/settings'),
+  updateSettings: (patch: Partial<StudioPreferences>) =>
+    apiFetch<{ preferences: StudioPreferences }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
 
   // GitHub Links
   addSessionLink: (
@@ -371,6 +387,7 @@ export function connectStudioEvents(onEvent: (event: StudioEvent) => void): () =
     'link.updated',
     'automation.run',
     'plugin.changed',
+    'settings.changed',
   ];
 
   const open = () => {

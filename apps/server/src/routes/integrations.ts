@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import {
   CreateAutomationInputSchema,
   CreateHostInputSchema,
+  PromptDeliveryModeSchema,
+  StudioPreferencesSchema,
 } from '@opencode-studio/shared';
 import type { StudioServices } from '../app.ts';
 import { discoverSshConfigHosts, discoverTailscalePeers } from '../ssh/config-parser.ts';
@@ -103,6 +105,29 @@ export function registerIntegrationRoutes(app: Hono, services: StudioServices): 
       timezone,
     });
     return c.json({ usage });
+  });
+
+  // --- Studio User Preferences ---
+  const readPreferences = () => {
+    const rawDelivery = repo.getSetting('prompt_delivery_mode');
+    const parsedDelivery = PromptDeliveryModeSchema.safeParse(rawDelivery);
+    return StudioPreferencesSchema.parse({
+      promptDeliveryMode: parsedDelivery.success ? parsedDelivery.data : 'queue',
+    });
+  };
+
+  app.get('/api/settings', (c) => {
+    return c.json({ preferences: readPreferences() });
+  });
+
+  app.put('/api/settings', async (c) => {
+    const body = StudioPreferencesSchema.partial().parse(await c.req.json());
+    if (body.promptDeliveryMode) {
+      repo.setSetting('prompt_delivery_mode', body.promptDeliveryMode);
+    }
+    const preferences = readPreferences();
+    events.publish('settings.changed', preferences);
+    return c.json({ preferences });
   });
 
   // --- GitHub Settings & Search ---

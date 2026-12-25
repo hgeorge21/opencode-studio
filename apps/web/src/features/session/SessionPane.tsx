@@ -52,6 +52,8 @@ export function SessionPane({
     sessions,
     hosts,
     providersByHost,
+    preferences,
+    updatePreferences,
     lastEvent,
     selectedSessionId,
     setSelectedSessionId,
@@ -233,7 +235,11 @@ export function SessionPane({
   }, [providersByHost, session?.hostId]);
 
   const dispatchPromptNow = useCallback(
-    async (text: string, files: ComposerAttachment[] = []) => {
+    async (
+      text: string,
+      files: ComposerAttachment[] = [],
+      delivery?: 'queue' | 'steer'
+    ) => {
       if (!session) return;
       setSending(true);
       setError(null);
@@ -273,7 +279,8 @@ export function SessionPane({
           session.id,
           safeText,
           session.model || undefined,
-          files.map(({ name, mime, dataUrl }) => ({ name, mime, dataUrl }))
+          files.map(({ name, mime, dataUrl }) => ({ name, mime, dataUrl })),
+          delivery
         );
         setTimeout(() => void loadMessages(), 700);
       } catch (err) {
@@ -300,7 +307,7 @@ export function SessionPane({
     const [next, ...rest] = queuedMessages;
     if (!next) return;
     setQueuedMessages(rest);
-    void dispatchPromptNow(next.text, next.attachments);
+    void dispatchPromptNow(next.text, next.attachments, 'queue');
   }, [session, sending, queuedMessages, dispatchPromptNow]);
 
   if (!session) {
@@ -320,6 +327,10 @@ export function SessionPane({
     setAttachments([]);
 
     if (session.status === 'running') {
+      if (preferences.promptDeliveryMode === 'steer') {
+        await dispatchPromptNow(text, filesToSend, 'steer');
+        return;
+      }
       setQueuedMessages((prev) => [
         ...prev,
         { id: `q_${Date.now()}`, text, attachments: filesToSend },
@@ -327,7 +338,14 @@ export function SessionPane({
       return;
     }
 
-    await dispatchPromptNow(text, filesToSend);
+    await dispatchPromptNow(text, filesToSend, preferences.promptDeliveryMode);
+  };
+
+  const handleSendQueuedNow = (id: string) => {
+    const target = queuedMessages.find((item) => item.id === id);
+    if (!target || sending) return;
+    setQueuedMessages((prev) => prev.filter((item) => item.id !== id));
+    void dispatchPromptNow(target.text, target.attachments, 'steer');
   };
 
   const handlePermission = async (permissionId: string, response: 'once' | 'always' | 'reject') => {
@@ -788,6 +806,8 @@ export function SessionPane({
         }}
         running={session.status === 'running'}
         sending={sending}
+        deliveryMode={preferences.promptDeliveryMode}
+        onChangeDeliveryMode={(mode) => void updatePreferences({ promptDeliveryMode: mode })}
         queuedMessages={queuedMessages.map((q) => ({
           id: q.id,
           text: q.text,
@@ -796,6 +816,7 @@ export function SessionPane({
         onCancelQueued={(id) =>
           setQueuedMessages((prev) => prev.filter((item) => item.id !== id))
         }
+        onSendQueuedNow={handleSendQueuedNow}
         isMobile={isMobile}
         error={error}
       />
