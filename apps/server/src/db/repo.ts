@@ -1,21 +1,23 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import type {
-  Automation,
-  AutomationRun,
-  CreateAutomationInput,
-  CreateFolderInput,
-  CreateHostInput,
-  Folder,
-  Host,
-  HostStatus,
-  PushSubscriptionInput,
-  SessionLink,
-  SessionMeta,
-  SessionStatus,
-  UpdateFolderInput,
-  UpdateSessionInput,
-  WorkspaceLayout,
+import {
+  DEFAULT_FOLDER_COLOR,
+  FOLDER_COLORS,
+  type Automation,
+  type AutomationRun,
+  type CreateAutomationInput,
+  type CreateFolderInput,
+  type CreateHostInput,
+  type Folder,
+  type Host,
+  type HostStatus,
+  type PushSubscriptionInput,
+  type SessionLink,
+  type SessionMeta,
+  type SessionStatus,
+  type UpdateFolderInput,
+  type UpdateSessionInput,
+  type WorkspaceLayout,
 } from '@opencode-studio/shared';
 import type { SqlDatabase } from './sqlite.ts';
 
@@ -282,6 +284,54 @@ export class StudioRepository {
   deleteFolder(id: string): boolean {
     const res = this.db.prepare('DELETE FROM folders WHERE id = ?').run(id);
     return Number(res.changes) > 0;
+  }
+
+  /**
+   * Resolves a slash-separated folder path (e.g. "Mika/ep_002"), reusing existing
+   * folders case-insensitively and creating any missing segments along the path.
+   */
+  ensureFolderPath(folderPath: string): { folder: Folder | null; createdAny: boolean } {
+    const segments = folderPath
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    if (segments.length === 0) return { folder: null, createdAny: false };
+
+    let parentId: string | null = null;
+    let current: Folder | null = null;
+    let createdAny = false;
+
+    for (const seg of segments) {
+      const name = seg.slice(0, 60);
+      const siblings = this.listFolders().filter((f) => f.parentId === parentId);
+      const match = siblings.find((f) => f.name.toLowerCase() === name.toLowerCase());
+      if (match) {
+        current = match;
+        parentId = match.id;
+        continue;
+      }
+
+      // Deterministic curated color based on segment name
+      let hash = 0;
+      for (let i = 0; i < name.length; i += 1) {
+        hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+      }
+      const palette = FOLDER_COLORS.filter((c) => c.id !== 'slate');
+      const color = palette[hash % palette.length]?.hex ?? DEFAULT_FOLDER_COLOR;
+
+      current = this.createFolder({
+        parentId,
+        name,
+        color,
+        icon: 'folder',
+        inheritColor: true,
+      });
+      parentId = current.id;
+      createdAny = true;
+    }
+
+    return { folder: current, createdAny };
   }
 
   private mapFolder(row: Record<string, unknown>): Folder {

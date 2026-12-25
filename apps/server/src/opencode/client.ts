@@ -18,6 +18,8 @@ export interface OpenCodeSessionSummary {
   id: string;
   title: string;
   directory?: string;
+  parentId?: string;
+  metadata?: Record<string, unknown>;
   time?: { created?: number; updated?: number };
 }
 
@@ -149,10 +151,22 @@ export class OpenCodeHttpClient {
           ? (obj.location as Record<string, unknown>)
           : undefined;
       const dir = loc?.directory ?? obj.directory;
+      const parentId =
+        typeof obj.parentID === 'string' && obj.parentID.trim()
+          ? obj.parentID.trim()
+          : typeof obj.parentId === 'string' && obj.parentId.trim()
+            ? obj.parentId.trim()
+            : undefined;
+      const metadata =
+        obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
+          ? (obj.metadata as Record<string, unknown>)
+          : undefined;
       results.push({
         id,
         title: String(obj.title ?? 'Untitled Session'),
         directory: dir ? String(dir) : undefined,
+        parentId,
+        metadata,
         time: obj.time as OpenCodeSessionSummary['time'],
       });
     }
@@ -217,10 +231,22 @@ export class OpenCodeHttpClient {
           ? (inner.location as Record<string, unknown>)
           : undefined;
       const dir = loc?.directory ?? inner.directory;
+      const parentId =
+        typeof inner.parentID === 'string' && inner.parentID.trim()
+          ? inner.parentID.trim()
+          : typeof inner.parentId === 'string' && inner.parentId.trim()
+            ? inner.parentId.trim()
+            : undefined;
+      const metadata =
+        inner.metadata && typeof inner.metadata === 'object' && !Array.isArray(inner.metadata)
+          ? (inner.metadata as Record<string, unknown>)
+          : undefined;
       return {
         id,
         title: String(inner.title ?? ''),
         directory: dir ? String(dir) : directory,
+        parentId,
+        metadata,
       };
     } catch {
       return null;
