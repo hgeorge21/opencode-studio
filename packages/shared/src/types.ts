@@ -173,6 +173,27 @@ export const PromptAttachmentSchema = z.object({
 });
 export type PromptAttachment = z.infer<typeof PromptAttachmentSchema>;
 
+export const SkillInfoSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  path: z.string().optional(),
+});
+export type SkillInfo = z.infer<typeof SkillInfoSchema>;
+
+export const PromptSkillAttachmentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().optional(),
+  mention: z
+    .object({
+      start: z.number().int().nonnegative(),
+      end: z.number().int().nonnegative(),
+      text: z.string(),
+    })
+    .optional(),
+});
+export type PromptSkillAttachment = z.infer<typeof PromptSkillAttachmentSchema>;
+
 export const PromptDeliveryModeSchema = z.enum(['queue', 'steer']);
 export type PromptDeliveryMode = z.infer<typeof PromptDeliveryModeSchema>;
 

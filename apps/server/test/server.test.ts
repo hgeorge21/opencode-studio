@@ -929,7 +929,6 @@ describe('opencode-studio server core', () => {
         seenUrls.push(req.url || '');
         const cursor = url.searchParams.get('cursor');
         if (!cursor) {
-          // Full page of 2 messages with next cursor
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
@@ -952,7 +951,6 @@ describe('opencode-studio server core', () => {
           );
           return;
         }
-        // Final partial page (1 < limit=2) even though OpenCode still emits cursor.next
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -1015,5 +1013,118 @@ describe('opencode-studio server core', () => {
     expect(p2.hasMore).toBe(false);
     expect(p2.nextCursor).toBeNull();
     expect(seenUrls.some((u) => u.includes('cursor=cur_page_2'))).toBe(true);
+  });
+
+  it('lists workspace skills via x-opencode-directory and forwards prompt skill attachments', async () => {
+    const http = await import('node:http');
+    let lastSkillDirHeader: string | undefined;
+    let lastPromptBody: Record<string, unknown> | null = null;
+
+    const mockV2 = http.createServer((req, res) => {
+      const pathOnly = (req.url || '').split('?')[0];
+      if (pathOnly === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (pathOnly === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (pathOnly === '/api/session' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'ses_v2_skill', title: 'Skill Test' }));
+        return;
+      }
+      if (pathOnly === '/api/skill' && req.method === 'GET') {
+        lastSkillDirHeader = String(req.headers['x-opencode-directory'] || '');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                id: 'opencode',
+                name: 'OpenCode',
+                description: 'Built-in OpenCode docs',
+                path: 'skill://opencode/SKILL.md',
+              },
+              {
+                id: 'autoresearch',
+                name: 'Autoresearch',
+                description: 'Project research workflow',
+                path: '/home/dev/cosmos/.agents/skills/autoresearch/SKILL.md',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (pathOnly === '/api/session/ses_v2_skill/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (pathOnly === '/api/session/ses_v2_skill/prompt' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c.toString()));
+        req.on('end', () => {
+          lastPromptBody = JSON.parse(raw) as Record<string, unknown>;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+    const sesRes = await app.request('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hostId: 'local',
+        title: 'Skill Test',
+        workspacePath: '/home/dev/cosmos',
+      }),
+    });
+    const session = ((await sesRes.json()) as { session: { id: string } }).session;
+
+    const skillsRes = await app.request(`/api/sessions/${session.id}/skills`);
+    expect(skillsRes.status).toBe(200);
+    const skillsBody = (await skillsRes.json()) as { skills: Array<{ id: string }> };
+    expect(lastSkillDirHeader).toBe('/home/dev/cosmos');
+    // Project skill sorted before built-in skill://
+    expect(skillsBody.skills.map((s) => s.id)).toEqual(['autoresearch', 'opencode']);
+
+    const pRes = await app.request(`/api/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: '/autoresearch run experiment',
+        skills: [
+          {
+            id: 'autoresearch',
+            mention: { start: 0, end: 13, text: '/autoresearch' },
+          },
+        ],
+      }),
+    });
+    expect(pRes.status).toBe(200);
+    expect(lastPromptBody).toMatchObject({
+      text: '/autoresearch run experiment',
+      skills: [{ id: 'autoresearch', mention: { start: 0, end: 13, text: '/autoresearch' } }],
+    });
   });
 });

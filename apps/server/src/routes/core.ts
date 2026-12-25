@@ -6,6 +6,7 @@ import {
   CreateSessionLinkInputSchema,
   PromptAttachmentSchema,
   PromptDeliveryModeSchema,
+  PromptSkillAttachmentSchema,
   PushSubscriptionInputSchema,
   UpdateFolderInputSchema,
   UpdateSessionInputSchema,
@@ -267,6 +268,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       text?: string;
       model?: string;
       files?: unknown[];
+      skills?: unknown[];
       delivery?: unknown;
     };
     const delivery =
@@ -274,6 +276,9 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const text = (body.text || '').trim();
     const files = Array.isArray(body.files)
       ? body.files.map((f) => PromptAttachmentSchema.parse(f))
+      : [];
+    const skills = Array.isArray(body.skills)
+      ? body.skills.map((s) => PromptSkillAttachmentSchema.parse(s))
       : [];
     if (!text && files.length === 0) {
       return c.json({ error: 'Prompt text or attachment is required' }, 400);
@@ -314,6 +319,7 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
       directory: session.workspacePath ?? undefined,
       async: true,
       files,
+      skills,
       delivery,
     });
 
@@ -410,6 +416,15 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const updated = repo.updateSessionRuntimeState(session.id, 'running', 0);
     if (updated) events.publish('session.changed', updated);
     return c.json({ ok: true });
+  });
+
+  app.get('/api/sessions/:id/skills', async (c) => {
+    const session = repo.getSession(c.req.param('id'));
+    if (!session) return c.json({ error: 'Session not found' }, 404);
+    const client = opencodeManager.getClient(session.hostId);
+    if (!client) return c.json({ skills: [] });
+    const skills = await client.listSkills(session.workspacePath ?? undefined);
+    return c.json({ skills });
   });
 
   app.get('/api/sessions/:id/diff', async (c) => {
