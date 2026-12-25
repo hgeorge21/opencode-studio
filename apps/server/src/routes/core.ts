@@ -209,34 +209,54 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
     const session = repo.getSession(c.req.param('id'));
     if (!session) return c.json({ error: 'Session not found' }, 404);
 
+    const cursor = c.req.query('cursor')?.trim() || undefined;
+    const limitParam = c.req.query('limit');
+    const parsedLimit = limitParam ? Number(limitParam) : undefined;
+    const limit =
+      parsedLimit && Number.isFinite(parsedLimit)
+        ? Math.max(1, Math.min(500, Math.floor(parsedLimit)))
+        : undefined;
+
     const live = await opencodeManager.ensureLiveSession(session.id);
     if ('error' in live) {
-      return c.json({ messages: [], offline: true, error: live.error });
+      return c.json({ messages: [], offline: true, error: live.error, nextCursor: null, hasMore: false });
     }
     try {
-      const [{ messages, latestIsIdle }, questions] = await Promise.all([
+      const [page, questions] = await Promise.all([
         live.client.getMessagesWithStatus(
           live.remoteSessionId,
-          session.workspacePath ?? undefined
+          session.workspacePath ?? undefined,
+          { limit, cursor }
         ),
-        live.client.listPendingQuestions(
-          live.remoteSessionId,
-          session.workspacePath ?? undefined
-        ),
+        cursor
+          ? Promise.resolve([])
+          : live.client.listPendingQuestions(
+              live.remoteSessionId,
+              session.workspacePath ?? undefined
+            ),
       ]);
-      if (latestIsIdle && questions.length === 0 && session.status === 'running') {
+      if (!cursor && page.latestIsIdle && questions.length === 0 && session.status === 'running') {
         const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0);
         if (updated) events.publish('session.changed', updated);
         void github.autoDetectForSession(session.id).catch(() => {});
       }
       return c.json({
-        messages,
+        messages: page.messages,
         questions,
         offline: false,
-        status: latestIsIdle && questions.length === 0 ? 'idle' : session.status,
+        status: !cursor && page.latestIsIdle && questions.length === 0 ? 'idle' : session.status,
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
       });
     } catch (err) {
-      return c.json({ messages: [], questions: [], offline: true, error: (err as Error).message });
+      return c.json({
+        messages: [],
+        questions: [],
+        offline: true,
+        error: (err as Error).message,
+        nextCursor: null,
+        hasMore: false,
+      });
     }
   });
 

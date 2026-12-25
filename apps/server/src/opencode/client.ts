@@ -260,17 +260,46 @@ export class OpenCodeHttpClient {
 
   async getMessagesWithStatus(
     sessionId: string,
-    directory?: string
-  ): Promise<{ messages: SessionMessage[]; latestIsIdle: boolean }> {
-    const raw = await this.request<unknown>(
-      'GET',
-      `/session/${encodeURIComponent(sessionId)}/message`,
-      undefined,
-      directory
-    );
+    directory?: string,
+    opts?: { limit?: number; cursor?: string }
+  ): Promise<{
+    messages: SessionMessage[];
+    latestIsIdle: boolean;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    const prefix = await this.ensurePrefix();
+    const limit =
+      opts?.limit && Number.isFinite(opts.limit)
+        ? Math.max(1, Math.min(500, Math.floor(opts.limit)))
+        : 200;
+    const params = new URLSearchParams();
+    if (prefix === '/api' || opts?.limit) {
+      params.set('limit', String(limit));
+    }
+    if (opts?.cursor) {
+      params.set('cursor', opts.cursor);
+    }
+    const qs = params.toString();
+    const endpoint = `/session/${encodeURIComponent(sessionId)}/message${qs ? `?${qs}` : ''}`;
+
+    const raw = await this.request<unknown>('GET', endpoint, undefined, directory);
     const list = unwrapArray(raw, ['data', 'messages', 'items']);
     const firstEntry = list[0] as Record<string, unknown> | undefined;
     const latestIsIdle = Boolean(firstEntry && String(firstEntry.type ?? '') === 'idle');
+
+    let nextCursor: string | null = null;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const cursorObj = (raw as Record<string, unknown>).cursor;
+      if (cursorObj && typeof cursorObj === 'object') {
+        const nextVal = (cursorObj as Record<string, unknown>).next;
+        if (typeof nextVal === 'string' && nextVal.trim()) {
+          nextCursor = nextVal.trim();
+        }
+      }
+    }
+    // OpenCode v2 may still emit cursor.next on a final partial page (< limit); guard with list.length >= limit
+    const hasMore = Boolean(nextCursor) && list.length >= limit;
 
     const normalized: SessionMessage[] = [];
     for (const entry of list) {
@@ -279,7 +308,7 @@ export class OpenCodeHttpClient {
     }
     // OpenCode v2 returns messages newest-first; sort chronologically oldest -> newest
     normalized.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    return { messages: normalized, latestIsIdle };
+    return { messages: normalized, latestIsIdle, nextCursor: hasMore ? nextCursor : null, hasMore };
   }
 
   async switchModel(sessionId: string, model: string, directory?: string): Promise<void> {
