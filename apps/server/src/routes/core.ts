@@ -237,7 +237,9 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
             ),
       ]);
       if (!cursor && page.latestIsIdle && questions.length === 0 && session.status === 'running') {
-        const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0);
+        const updated = repo.updateSessionRuntimeState(session.id, 'idle', 0, {
+          touchActivity: false,
+        });
         if (updated) events.publish('session.changed', updated);
         void github.autoDetectForSession(session.id).catch(() => {});
       }
@@ -509,6 +511,8 @@ export function registerCoreRoutes(app: Hono, services: StudioServices): void {
         directory: session.workspacePath ?? undefined,
         async: true,
       });
+      const updated = repo.updateSessionRuntimeState(session.id, 'running');
+      if (updated) events.publish('session.changed', updated);
     }
     return c.json({ prompt, sent: Boolean(body.sendNow) });
   });

@@ -25,6 +25,15 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function isNewerTimestamp(candidate: string, current: string): boolean {
+  const tc = Date.parse(candidate);
+  const tcur = Date.parse(current);
+  if (Number.isFinite(tc) && Number.isFinite(tcur)) {
+    return tc > tcur;
+  }
+  return candidate > current;
+}
+
 function newId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
 }
@@ -353,8 +362,8 @@ export class StudioRepository {
   // --- Sessions ---
   listSessions(opts?: { includeArchived?: boolean }): SessionMeta[] {
     const sql = opts?.includeArchived
-      ? 'SELECT * FROM session_meta ORDER BY pinned DESC, created_at DESC, last_activity_at DESC'
-      : 'SELECT * FROM session_meta WHERE archived = 0 ORDER BY pinned DESC, created_at DESC, last_activity_at DESC';
+      ? 'SELECT * FROM session_meta ORDER BY pinned DESC, last_activity_at DESC, created_at DESC'
+      : 'SELECT * FROM session_meta WHERE archived = 0 ORDER BY pinned DESC, last_activity_at DESC, created_at DESC';
     const rows = this.db.prepare(sql).all() as Record<string, unknown>[];
     const linksBySession = this.groupLinksBySession();
     return rows.map((r) => this.mapSession(r, linksBySession.get(String(r.id)) ?? []));
@@ -394,6 +403,11 @@ export class StudioRepository {
     const existing = this.getSessionByRemoteId(input.hostId, input.opencodeSessionId);
     const ts = nowIso();
     if (existing) {
+      const nextLastActivity = input.preserveTimestamps
+        ? input.lastActivityAt && isNewerTimestamp(input.lastActivityAt, existing.lastActivityAt)
+          ? input.lastActivityAt
+          : null
+        : input.lastActivityAt ?? ts;
       this.db
         .prepare(
           `UPDATE session_meta SET
@@ -409,7 +423,7 @@ export class StudioRepository {
           input.gitBranch ?? null,
           input.model ?? null,
           input.status ?? null,
-          input.preserveTimestamps ? input.lastActivityAt ?? null : input.lastActivityAt ?? ts,
+          nextLastActivity,
           existing.id
         );
       return this.getSession(existing.id)!;
@@ -498,20 +512,45 @@ export class StudioRepository {
     return this.getSession(id);
   }
 
+  touchSessionActivity(id: string, at?: string): SessionMeta | null {
+    const existing = this.getSession(id);
+    if (!existing) return null;
+    const nextTs = at || nowIso();
+    if (!isNewerTimestamp(nextTs, existing.lastActivityAt)) {
+      return existing;
+    }
+    this.db
+      .prepare('UPDATE session_meta SET last_activity_at = ? WHERE id = ?')
+      .run(nextTs, id);
+    return this.getSession(id);
+  }
+
   updateSessionRuntimeState(
     id: string,
     status: SessionStatus,
-    pendingApprovalCount?: number
+    pendingApprovalCount?: number,
+    opts?: { touchActivity?: boolean }
   ): SessionMeta | null {
-    this.db
-      .prepare(
-        `UPDATE session_meta SET
-          status = ?,
-          pending_approval_count = COALESCE(?, pending_approval_count),
-          last_activity_at = ?
-        WHERE id = ?`
-      )
-      .run(status, pendingApprovalCount ?? null, nowIso(), id);
+    if (opts?.touchActivity === false) {
+      this.db
+        .prepare(
+          `UPDATE session_meta SET
+            status = ?,
+            pending_approval_count = COALESCE(?, pending_approval_count)
+          WHERE id = ?`
+        )
+        .run(status, pendingApprovalCount ?? null, id);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE session_meta SET
+            status = ?,
+            pending_approval_count = COALESCE(?, pending_approval_count),
+            last_activity_at = ?
+          WHERE id = ?`
+        )
+        .run(status, pendingApprovalCount ?? null, nowIso(), id);
+    }
     return this.getSession(id);
   }
 

@@ -261,7 +261,7 @@ export class OpenCodeManager {
           : undefined;
         const lastActivityAt = remote.time?.updated
           ? new Date(remote.time.updated).toISOString()
-          : createdAt;
+          : undefined;
         const meta = this.repo.upsertSession({
           hostId,
           opencodeSessionId: remote.id,
@@ -468,7 +468,10 @@ export class OpenCodeManager {
       const session = this.repo.getSessionByRemoteId(hostId, remoteSessionId);
       if (session) {
         const wasRunning = session.status === 'running';
-        const updated = this.repo.updateSessionRuntimeState(session.id, 'idle', 0);
+        const wasActive = session.status !== 'idle' || session.pendingApprovalCount > 0;
+        const updated = this.repo.updateSessionRuntimeState(session.id, 'idle', 0, {
+          touchActivity: wasActive,
+        });
         if (updated) this.events.publish('session.changed', updated);
         if (wasRunning) {
           this.onSessionTurnCompleteHook?.(session.id);
@@ -495,6 +498,30 @@ export class OpenCodeManager {
       if (event.type === 'session.busy' || event.type === 'message.updated') {
         const updated = this.repo.updateSessionRuntimeState(session.id, 'running');
         if (updated) this.events.publish('session.changed', updated);
+      } else if (event.type === 'message.created' || event.type === 'message.completed') {
+        const updated = this.repo.touchSessionActivity(session.id);
+        if (updated && updated.lastActivityAt !== session.lastActivityAt) {
+          this.events.publish('session.changed', updated);
+        }
+      } else if (event.type === 'session.updated') {
+        const info =
+          props.info && typeof props.info === 'object'
+            ? (props.info as Record<string, unknown>)
+            : props;
+        const timeObj =
+          info.time && typeof info.time === 'object'
+            ? (info.time as Record<string, unknown>)
+            : undefined;
+        const rawUpdated = timeObj?.updated;
+        if (typeof rawUpdated === 'number' && Number.isFinite(rawUpdated) && rawUpdated > 0) {
+          const updated = this.repo.touchSessionActivity(
+            session.id,
+            new Date(rawUpdated).toISOString()
+          );
+          if (updated && updated.lastActivityAt !== session.lastActivityAt) {
+            this.events.publish('session.changed', updated);
+          }
+        }
       }
       this.events.publish('session.message', {
         sessionMetaId: session.id,
