@@ -36,6 +36,23 @@ import { NewSessionModal } from './NewSessionModal.tsx';
 
 type SmartFilter = 'all' | 'running' | 'approval' | 'pinned' | 'prs' | 'archived';
 
+function compareIsoDesc(a: string, b: string): number {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return tb - ta;
+  }
+  return b.localeCompare(a);
+}
+
+function compareSessionsByActivity(a: SessionMeta, b: SessionMeta): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  return (
+    compareIsoDesc(a.lastActivityAt, b.lastActivityAt) ||
+    compareIsoDesc(a.createdAt, b.createdAt)
+  );
+}
+
 interface FolderTreeProps {
   onOpenSession: (session: SessionMeta) => void;
   onSplitSession?: (session: SessionMeta) => void;
@@ -72,30 +89,36 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
     () =>
       activeSessions
         .filter((s) => s.pendingApprovalCount > 0 || s.status === 'waiting_approval')
-        .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+        .sort(
+          (a, b) =>
+            compareIsoDesc(a.lastActivityAt, b.lastActivityAt) ||
+            compareIsoDesc(a.createdAt, b.createdAt)
+        ),
     [activeSessions]
   );
 
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sessions.filter((s) => {
-      if (filter === 'archived') {
-        if (!s.archived) return false;
-      } else {
-        if (s.archived) return false;
-        if (filter === 'running' && s.status !== 'running') return false;
-        if (filter === 'approval' && s.pendingApprovalCount === 0 && s.status !== 'waiting_approval')
-          return false;
-        if (filter === 'pinned' && !s.pinned) return false;
-        if (filter === 'prs' && s.links.length === 0) return false;
-      }
-      if (!q) return true;
-      return (
-        s.title.toLowerCase().includes(q) ||
-        (s.gitBranch || '').toLowerCase().includes(q) ||
-        s.links.some((l) => l.title.toLowerCase().includes(q) || `#${l.number}` === q)
-      );
-    });
+    return sessions
+      .filter((s) => {
+        if (filter === 'archived') {
+          if (!s.archived) return false;
+        } else {
+          if (s.archived) return false;
+          if (filter === 'running' && s.status !== 'running') return false;
+          if (filter === 'approval' && s.pendingApprovalCount === 0 && s.status !== 'waiting_approval')
+            return false;
+          if (filter === 'pinned' && !s.pinned) return false;
+          if (filter === 'prs' && s.links.length === 0) return false;
+        }
+        if (!q) return true;
+        return (
+          s.title.toLowerCase().includes(q) ||
+          (s.gitBranch || '').toLowerCase().includes(q) ||
+          s.links.some((l) => l.title.toLowerCase().includes(q) || `#${l.number}` === q)
+        );
+      })
+      .sort(compareSessionsByActivity);
   }, [sessions, search, filter]);
 
   const handleArchiveSession = async (s: SessionMeta) => {
@@ -127,12 +150,9 @@ export function FolderTree({ onOpenSession, onSplitSession, isDesktop = false }:
       list.push(s);
       map.set(s.folderId, list);
     }
-    // Sort each folder & Uncategorized newest-first by default (pinned sessions stay on top)
+    // Sort each folder & Uncategorized by most recent interaction (pinned sessions stay on top)
     for (const list of map.values()) {
-      list.sort((a, b) => {
-        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-        return b.createdAt.localeCompare(a.createdAt);
-      });
+      list.sort(compareSessionsByActivity);
     }
     return map;
   }, [filteredSessions]);

@@ -1234,4 +1234,197 @@ describe('opencode-studio server core', () => {
     const body = (await msgRes.json()) as { messages: Array<{ id: string }> };
     expect(body.messages.map((m) => m.id)).toEqual(['m_user', 'm_asst']);
   });
+
+  it('sorts sessions by most recent interaction while preserving monotonic lastActivityAt across syncs and events', async () => {
+    const http = await import('node:http');
+    let sseRes: import('node:http').ServerResponse | null = null;
+    const t1 = Date.parse('2026-12-20T10:00:00.000Z');
+    const t2 = Date.parse('2026-12-21T10:00:00.000Z');
+    const t3 = Date.parse('2026-12-22T10:00:00.000Z');
+    const t4 = Date.parse('2026-12-23T10:00:00.000Z');
+
+    let remoteSessions = [
+      {
+        id: 'ses_older_created',
+        title: 'Older Created',
+        time: { created: t1, updated: t1 },
+      },
+      {
+        id: 'ses_newer_created',
+        title: 'Newer Created',
+        time: { created: t2, updated: t2 },
+      },
+    ];
+
+    const mockV2 = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname === '/api/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ version: '2.6.7' }));
+        return;
+      }
+      if (url.pathname === '/api/event' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(': connected\n\n');
+        sseRes = res;
+        return;
+      }
+      if (url.pathname === '/api/session' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: remoteSessions }));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_older_created/message' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'm_idle', time: { created: t2 }, type: 'idle' }] }));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_older_created/prompt' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockV2.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockV2.address() as { port: number };
+    const { config, dir } = makeTempConfig({ localOpencodeUrl: `http://127.0.0.1:${addr.port}` });
+    const { app, services } = createStudioApp(config);
+    cleanups.push(() => {
+      sseRes?.end();
+      services.shutdown();
+      mockV2.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    await services.opencodeManager.startLocal();
+
+    // 1) Initial order: Newer Created before Older Created
+    expect(services.repo.listSessions().map((s) => s.opencodeSessionId)).toEqual([
+      'ses_newer_created',
+      'ses_older_created',
+    ]);
+
+    const older = services.repo.getSessionByRemoteId('local', 'ses_older_created')!;
+    const newer = services.repo.getSessionByRemoteId('local', 'ses_newer_created')!;
+
+    // 2) Sync with newer remote.time.updated advances lastActivityAt and reorders list
+    remoteSessions = [
+      { id: 'ses_older_created', title: 'Older Created', time: { created: t1, updated: t3 } },
+      { id: 'ses_newer_created', title: 'Newer Created', time: { created: t2, updated: t2 } },
+    ];
+    await services.opencodeManager.syncHostSessions('local');
+    expect(services.repo.listSessions().map((s) => s.opencodeSessionId)).toEqual([
+      'ses_older_created',
+      'ses_newer_created',
+    ]);
+    expect(services.repo.getSession(older.id)?.lastActivityAt).toBe(new Date(t3).toISOString());
+
+    // 3) Re-sync with older or missing remote.time.updated and background upsertSession must NOT downgrade
+    remoteSessions = [
+      { id: 'ses_older_created', title: 'Older Created', time: { created: t1, updated: t1 } },
+      { id: 'ses_newer_created', title: 'Newer Created', time: { created: t2, updated: t2 } },
+    ];
+    await services.opencodeManager.syncHostSessions('local');
+    services.repo.upsertSession({
+      hostId: 'local',
+      opencodeSessionId: 'ses_older_created',
+      title: 'Older Created',
+      gitBranch: 'feat/branch',
+      preserveTimestamps: true,
+    });
+    expect(services.repo.getSession(older.id)?.lastActivityAt).toBe(new Date(t3).toISOString());
+    expect(services.repo.getSession(older.id)?.gitBranch).toBe('feat/branch');
+
+    // 4) Pinned sessions stay on top even with older lastActivityAt
+    services.repo.updateSession(newer.id, { pinned: true });
+    expect(services.repo.listSessions().map((s) => s.opencodeSessionId)).toEqual([
+      'ses_newer_created',
+      'ses_older_created',
+    ]);
+    services.repo.updateSession(newer.id, { pinned: false });
+
+    // 5) GET /messages reconciling stale running -> idle does NOT bump lastActivityAt
+    services.repo.updateSessionRuntimeState(older.id, 'running', 0, { touchActivity: false });
+    const msgRes = await app.request(`/api/sessions/${older.id}/messages`);
+    expect(msgRes.status).toBe(200);
+    expect(services.repo.getSession(older.id)?.status).toBe('idle');
+    expect(services.repo.getSession(older.id)?.lastActivityAt).toBe(new Date(t3).toISOString());
+
+    // 6) SSE events: wait for stream, verify session.updated advances monotonically and duplicate idle does not bump
+    await new Promise((r) => setTimeout(r, 40));
+    expect(sseRes).not.toBeNull();
+    const writeEvent = (payload: Record<string, unknown>) => {
+      sseRes!.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    writeEvent({
+      type: 'session.updated',
+      properties: { info: { sessionID: 'ses_newer_created', time: { updated: t4 } } },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(services.repo.getSession(newer.id)?.lastActivityAt).toBe(new Date(t4).toISOString());
+    expect(services.repo.listSessions().map((s) => s.opencodeSessionId)).toEqual([
+      'ses_newer_created',
+      'ses_older_created',
+    ]);
+
+    // Older session.updated and duplicate session.idle on already-idle session must not bump
+    writeEvent({
+      type: 'session.updated',
+      properties: { info: { sessionID: 'ses_older_created', time: { updated: t1 } } },
+    });
+    writeEvent({
+      type: 'session.idle',
+      properties: { sessionID: 'ses_older_created' },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(services.repo.getSession(older.id)?.lastActivityAt).toBe(new Date(t3).toISOString());
+
+    // message.created advances older session to top
+    writeEvent({
+      type: 'message.created',
+      properties: { sessionID: 'ses_older_created' },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(Date.parse(services.repo.getSession(older.id)!.lastActivityAt)).toBeGreaterThan(t4);
+    expect(services.repo.listSessions().map((s) => s.opencodeSessionId)).toEqual([
+      'ses_older_created',
+      'ses_newer_created',
+    ]);
+
+    // 7) Sending a prompt via link prompt-action (sendNow: true) updates lastActivityAt
+    const link = services.repo.upsertSessionLink({
+      sessionMetaId: older.id,
+      provider: 'github',
+      kind: 'pr',
+      repo: 'acme/demo-app',
+      number: 1,
+      url: 'https://github.com/acme/demo-app/pull/1',
+      title: 'Demo PR',
+      state: 'open',
+      ciStatus: 'unknown',
+      reviewState: 'none',
+      unresolvedThreads: 0,
+      labels: [],
+      autoDetected: false,
+    });
+    services.github.buildPromptFromLink = async () => 'Context for PR #1';
+    const beforePrompt = new Date(t2).toISOString();
+    services.repo.upsertSession({
+      hostId: 'local',
+      opencodeSessionId: 'ses_older_created',
+      title: 'Older Created',
+      lastActivityAt: beforePrompt,
+    });
+    const paRes = await app.request(`/api/sessions/${older.id}/links/${link.id}/prompt-action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'inject_context', sendNow: true }),
+    });
+    expect(paRes.status).toBe(200);
+    expect(Date.parse(services.repo.getSession(older.id)!.lastActivityAt)).toBeGreaterThan(t4);
+  });
 });

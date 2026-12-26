@@ -617,6 +617,7 @@ export class GitHubService {
             opencodeSessionId: session.opencodeSessionId,
             title: session.title,
             gitBranch: primaryRepo.branch,
+            preserveTimestamps: true,
           });
         }
 
